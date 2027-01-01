@@ -24,21 +24,22 @@ and small helper inputs, and clean up after themselves.
 
 ### What the tests cover
 
-52 unit tests are defined in the source. All 52 pass in the latest run (40 original tests
-plus five port-manager tests, five Markdown renderer tests and two animation helper tests,
-listed below).
+62 unit tests are defined in the source. All 62 pass in the latest run (41 original tests
+plus eight port-manager tests, five Markdown renderer tests, two animation helper tests and
+six self-update helper tests, listed below).
 
 | Module | Tests | What they verify |
 |---|---|---|
 | `src/auth/mod.rs` | `secret_debug_is_redacted`, `token_response_error_mapping` | Secrets never appear in `Debug` output; OAuth token error responses map to readable messages |
 | `src/config.rs` | `binding_parses_modifiers_and_key`, `settings_roundtrip_preserves_shortcuts` | Shortcut strings parse into modifiers + key; settings survive a JSON round trip with shortcuts |
 | `src/db.rs` | `settings_and_accounts_roundtrip`, `http_cache_roundtrip`, `workspaces_and_repos`, `recent_repos_are_ordered_by_visit`, `alerts_and_local_repos` | SQLite schema and queries: settings, accounts, HTTP cache with TTL, workspaces and their repositories, recent visits, alert baselines, local repository list |
-| `src/git.rs` | `init_status_stage_commit_flow`, `diff_and_discard_changes`, `branches_merge_conflict_and_resolution`, `stash_tags_and_history`, `remotes_and_identity`, `clone_from_local_path`, `unified_diff_parser_handles_edge_cases` | Real `git` CLI operations in temp repositories: init, status (porcelain v2), stage/unstage, commit, diff, discard, branch and merge with conflict resolution, stash, tags, remotes, identity, clone, and diff parsing |
+| `src/git.rs` | `init_status_stage_commit_flow`, `partially_staged_files_appear_in_both_lists`, `diff_and_discard_changes`, `branches_merge_conflict_and_resolution`, `stash_tags_and_history`, `remotes_and_identity`, `clone_from_local_path`, `unified_diff_parser_handles_edge_cases` | Real `git` CLI operations in temp repositories: init, status (porcelain v2), stage/unstage, commit, diff, discard, partially staged files shown in both lists with discard keeping staged changes, branch and merge with conflict resolution, stash, tags, remotes, identity, clone, and diff parsing |
 | `src/github/mod.rs` | `link_header_next_page`, `url_building_and_encoding`, `error_messages_are_actionable` | Pagination header parsing, request URL construction/encoding, actionable error text for HTTP failures |
 | `src/github/sealed_box.rs` | `sealed_box_roundtrip`, `sealed_box_rejects_bad_key` | libsodium sealed-box encryption used for repository secrets/variables round-trips and rejects malformed keys |
 | `src/github/types.rs` | `issue_repo_name_from_urls`, `content_decoding_ignores_newlines`, `event_summaries`, `notification_subject_number`, `review_threads_flatten_graphql_shape` | GitHub JSON model helpers: URL parsing, base64 content with embedded newlines, event summaries, notification URLs, GraphQL review-thread flattening |
 | `src/anim.rs` (new) | `easing_is_clamped_and_monotonic`, `closing_snapshots_are_pruned_after_the_animation` | Animation timing: ease-out curve clamped to 0..=1, open/close progress bounds, and cleanup of finished closing snapshots |
-| `src/ports.rs` (new) | `expected_ports_are_parsed_from_common_commands`, `netstat_and_tasklist_are_parsed`, `tunnel_urls_are_extracted_from_logs`, `listener_assignment_tracks_new_ports`, `preexisting_expected_port_is_not_claimed` | Port manager parsing: ports inferred from dev commands (`http.server 8000`, `--port`, `PORT=`), `netstat`/`tasklist` parsing, cloudflared quick-tunnel URL extraction, matching newly opened listeners to waiting jobs, and refusing to claim pre-existing ports for a new job |
+| `src/ports.rs` (new) | `expected_ports_are_parsed_from_common_commands`, `netstat_and_tasklist_are_parsed`, `tunnel_urls_are_extracted_from_logs`, `listener_assignment_tracks_new_ports`, `preexisting_expected_port_is_not_claimed`, `processes_are_classified_for_the_port_filter`, `managed_ports_are_always_developer_ports`, `default_port_filter_hides_app_and_service_ports` | Port manager parsing: ports inferred from dev commands (`http.server 8000`, `--port`, `PORT=`), `netstat`/`tasklist` parsing, cloudflared quick-tunnel URL extraction, matching newly opened listeners to waiting jobs, refusing to claim pre-existing ports for a new job, classifying processes as developer/application/system for the port filter, always showing ports owned by managed jobs, and hiding app/service ports by default |
+| `src/update/self_update.rs` (new) | `helper_script_waits_and_runs_installer_silently`, `helper_script_parses_in_windows_powershell`, `update_file_name_is_sanitized`, `cleanup_removes_old_update_artifacts_and_keeps_log`, `cleanup_skips_update_files_while_helper_holds_lock`, `launch_update_rejects_missing_installer` | In-place update helper: generated PowerShell (UTF-8 with BOM, non-ASCII paths) waits for the current PID, runs the installer silently, logs errors, chooses the install folder matching the new version, restarts Patchwork and cleans up; the script parses with Windows PowerShell 5.1; asset file names are sanitized; stale update files are removed while `last-update.log` is kept; startup cleanup skips files while the helper holds its lock; missing installer paths are rejected |
 | `src/ui/markdown.rs` | `inline_parser_emits_formatted_spans`, `links_and_images_parse`, `lists_and_tables_are_detected`, `relative_urls_resolve_against_base`, `headings_require_a_space_and_badges_render_as_links` | Markdown renderer: inline emphasis, inline code and link spans, link/image/linked-image parsing, list and table detection, relative URL resolution, heading detection and linked-badge labels |
 | `src/syntax.rs` | `rust_code_is_highlighted_with_multiple_colors`, `unknown_extension_falls_back_to_plain_text`, `highlighter_tracks_multiline_state` | Syntax highlighting via syntect for known extensions, plain-text fallback, multi-line state |
 | `src/terminal.rs` | `encode_common_keys`, `shell_resolution_prefers_override_then_setting`, `pty_session_runs_real_command_and_parses_output` | Key encoding for the PTY, shell resolution order, and a real ConPTY `cmd.exe` session whose output appears in the VT100 screen |
@@ -47,7 +48,7 @@ listed below).
 | `src/windows.rs` | `deep_link_parsing`, `deep_link_from_process_args`, `system_theme_reads_without_panicking` | `patchwork://` deep-link parsing (repo, issue, pull request, clone URL, settings, focus), argument extraction, theme query |
 
 Not covered by unit tests: live GitHub API calls, UI rendering, the installer build, and
-the update download/install flow (see the checklist below).
+the live update download and in-place install flow (see the checklist below).
 
 ### Icon assets
 
@@ -62,10 +63,10 @@ cargo run --quiet --example mkicon
 ## What was verified manually in this session
 
 - `cargo build` succeeds and produces `target\debug\patchwork.exe`.
-- `cargo test` passed 52 of 52 unit tests (40 original tests plus 5 port-manager tests, 5 Markdown renderer tests and 2 animation helper tests).
+- `cargo test` passed 62 of 62 unit tests (41 original tests plus 8 port-manager tests, 5 Markdown renderer tests, 2 animation helper tests and 6 self-update helper tests).
 - `scripts/make-icon.ps1` ran and regenerated `assets/logo-mark.png`, `assets/icon-256.png` and `assets/icon.ico` from `examples/mkicon.rs`.
 - `index.html` was opened in Chromium at 1281×720: the big brandmark loaded, only **Download** and **Source** were visible, the page had no overflow and no console errors, and **Download** resolved to the latest release installer (`Patchwork-Setup-0.1.0.exe`). At a 390×780 viewport the brandmark was 343 px wide, both buttons were centered on one row and the page did not overflow; the download itself was not clicked through.
-- Every Git command now starts through `git::git_command()` with `CREATE_NO_WINDOW` on Windows (and the non-interactive environment), so fetch, pull, push and other Git operations do not open a console window. All 52 unit tests run real Git operations through it and pass. A GUI-subsystem test binary calling `Git::fetch` on this repository completed successfully while a window watcher (25 ms poll for 15 s) saw no console window. The release binary was rebuilt with the change; the full app was not restarted for a live check because an earlier instance was still open.
+- Every Git command now starts through `git::git_command()` with `CREATE_NO_WINDOW` on Windows (and the non-interactive environment), so fetch, pull, push and other Git operations do not open a console window. All 62 unit tests run real Git operations through it and pass. A GUI-subsystem test binary calling `Git::fetch` on this repository completed successfully while a window watcher (25 ms poll for 15 s) saw no console window. The release binary was rebuilt with the change; the full app was not restarted for a live check because an earlier instance was still open.
 - The debug executable was launched with a saved signed-in account and inspected on
   screen. The Repositories screen loaded live GitHub data (repository list, rate-limit
   counts, account avatar), and Settings (Appearance), Ports & tunnels (28 real TCP
@@ -115,7 +116,7 @@ Run these steps on a Windows 10 1809+/Windows 11 machine with Git for Windows in
    resolve a thread, and merge (test merge, squash and rebase on throwaway branches).
 8. **Notifications and background sync.** Trigger a notification (for example by
    assigning yourself an issue) and confirm the poll, the Windows toast and mark-read.
-9. **Ports and tunnels.** Open a local repository, go to **Ports & tunnels**, run `python -m http.server 8000` from the presets and confirm the job starts, the port `:8000` is detected and the output panel fills. Stop the job. If `cloudflared` is installed, start a quick tunnel for port 8000 and open the `trycloudflare.com` URL from the screen.
+9. **Ports and tunnels.** Open a local repository, go to **Ports & tunnels**, confirm app and service ports (for example svchost and Spotify) are hidden by default, toggle **All ports** and back, and press **Change folder…** to choose another folder. Run `python -m http.server 8000` from the presets and confirm the job starts in the chosen folder, the port `:8000` is detected and the output panel fills. Stop the job. If `cloudflared` is installed, start a quick tunnel for port 8000 and open the `trycloudflare.com` URL from the screen.
 10. **Actions.** Open a repository with workflows, start a run, watch its status, open
    job logs, cancel a run, rerun it.
 11. **Search, profiles, gists, organizations.** Search each category, open a profile
@@ -131,7 +132,9 @@ Run these steps on a Windows 10 1809+/Windows 11 machine with Git for Windows in
     taskbar, check the taskbar icon, and confirm a second launch focuses the first
     instance.
 15. **Updates.** Point the update repository at the real release repository, check for
-    updates, and verify the download link and install step with a real release.
+    updates, press **Update and restart**, confirm, and verify that Patchwork downloads
+    the package, closes, installs the new version in place, starts again in the new
+    version and leaves `last-update.log` in `%LOCALAPPDATA%\Patchwork\updates`.
 16. **Interrupted operations.** Stop a clone or fetch mid-way, then retry; confirm the
     error is reported and the local repository is still usable.
 

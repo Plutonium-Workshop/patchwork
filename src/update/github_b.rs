@@ -1335,19 +1335,31 @@ impl App {
                 self.update.downloading = false;
                 match result {
                     Ok(path) => {
-                        self.update.downloaded_path = Some(path.clone());
-                        self.toast_success(format!("Update downloaded to {path}. Choose Install update to run it."));
+                        self.update.downloaded_path = Some(path);
+                        // Apply the update right after the download; the helper waits for this
+                        // process to exit, installs in place and starts Patchwork again.
+                        self.install_downloaded_update()
                     }
-                    Err(e) => self.toast_error(format!("Update download failed: {e}")),
+                    Err(e) => {
+                        self.toast_error(format!("Update download failed: {e}"));
+                        Task::none()
+                    }
                 }
-                Task::none()
             }
             UpdateMsg::InstallStarted(result) => {
+                self.update.installing = false;
                 match result {
-                    Ok(msg) => self.toast_success(msg),
-                    Err(e) => self.toast_error(e),
+                    Ok(_) => {
+                        self.save_settings();
+                        self.terminals.close_all();
+                        self.ports.shutdown_all();
+                        iced::exit()
+                    }
+                    Err(e) => {
+                        self.toast_error(format!("Could not start the update: {e}"));
+                        Task::none()
+                    }
                 }
-                Task::none()
             }
             UpdateMsg::OpenRelease => {
                 if let Some(Ok(Some(info))) = &self.update.result {
@@ -1362,9 +1374,10 @@ impl App {
 
     /// Starts a release check against `settings.update_repo` ("owner/repo").
     pub(crate) fn check_updates_task(&mut self) -> Task<Message> {
-        if self.update.checking {
+        if self.update.checking || self.update.downloading || self.update.installing {
             return Task::none();
         }
+        self.update.downloaded_path = None;
         let repo_setting = self.settings.update_repo.trim().trim_start_matches("https://github.com/").trim_end_matches('/').to_string();
         let Some((owner, repo)) = repo_setting.split_once('/') else {
             let msg = "Set an update repository (owner/repo) in Settings → Updates first.".to_string();
@@ -1416,7 +1429,7 @@ impl App {
             self.toast(BadgeKind::Warning, "The latest release has no downloadable installer asset. Use Open release page instead.");
             return Task::none();
         };
-        if self.update.downloading {
+        if self.update.downloading || self.update.installing {
             return Task::none();
         }
         self.update.downloading = true;
@@ -1424,14 +1437,45 @@ impl App {
         Task::perform(
             async move {
                 let bytes = gh.download_release_asset(&url).await.map_err(|e| e.user_message())?;
-                let dir = crate::util::data_dir().join("updates");
+                let dir = super::self_update::updates_dir();
                 tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("Could not create updates folder: {e}"))?;
-                let safe_name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' }).collect();
-                let path = dir.join(safe_name);
+                let path = dir.join(super::self_update::safe_file_name(&name));
                 tokio::fs::write(&path, &bytes).await.map_err(|e| format!("Could not save update file: {e}"))?;
                 Ok(path.to_string_lossy().into_owned())
             },
             |r| Message::Update(UpdateMsg::Downloaded(r)),
+        )
+    }
+
+    /// Starts the helper that installs the downloaded update after this process exits.
+    pub(crate) fn install_downloaded_update(&mut self) -> Task<Message> {
+        let Some(path) = self.update.downloaded_path.clone() else {
+            self.toast(BadgeKind::Warning, "Download an update first.");
+            return Task::none();
+        };
+        if self.update.installing {
+            return Task::none();
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            self.toast_error("Could not locate the running Patchwork executable.");
+            return Task::none();
+        };
+        let pid = std::process::id();
+        let expected_version = match &self.update.result {
+            Some(Ok(Some(info))) => info.version.clone(),
+            _ => String::new(),
+        };
+        self.update.installing = true;
+        Task::perform(
+            async move {
+                super::run_blocking(move || {
+                    super::self_update::launch_update(std::path::Path::new(&path), &exe, pid, &expected_version)
+                })
+                .await
+                .and_then(|x| x)
+                .map(|p| p.to_string_lossy().into_owned())
+            },
+            |r| Message::Update(UpdateMsg::InstallStarted(r)),
         )
     }
 }

@@ -19,6 +19,7 @@ pub(crate) mod github_b;
 pub(crate) mod local;
 pub(crate) mod misc;
 pub(crate) mod ports;
+pub(crate) mod self_update;
 
 /// Runs a blocking closure (git, file I/O) on tokio's blocking thread pool.
 pub(crate) async fn run_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {

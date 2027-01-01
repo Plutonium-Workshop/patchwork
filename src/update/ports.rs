@@ -2,15 +2,24 @@
 
 use crate::app::App;
 use crate::message::Message;
-use crate::state::PortsMsg;
+use crate::state::{BadgeKind, PortsMsg};
 use crate::update::run_blocking;
 use iced::Task;
 use std::path::PathBuf;
 use std::time::Instant;
 
 impl App {
-    /// Folder used for new port jobs: the open local repository, or the first workspace repository.
+    /// Folder used for new port jobs: the folder chosen on the Ports screen, otherwise the
+    /// open local repository or the first workspace repository.
     pub(crate) fn ports_cwd(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.ports_ui.cwd_override {
+            return Some(dir.clone());
+        }
+        self.ports_default_cwd()
+    }
+
+    /// Repository-derived default folder, used when no folder was chosen on the Ports screen.
+    pub(crate) fn ports_default_cwd(&self) -> Option<PathBuf> {
         if let Some(cur) = &self.local.current {
             return Some(cur.path.clone());
         }
@@ -153,6 +162,52 @@ impl App {
                 }
                 Task::none()
             }
+            PortsMsg::SetShowAllPorts(show) => {
+                self.ports_ui.show_all_ports = show;
+                Task::none()
+            }
+            PortsMsg::ChooseDirectory => {
+                let start = self.ports_cwd();
+                Task::perform(
+                    async move {
+                        run_blocking(move || {
+                            let mut dialog = rfd::FileDialog::new().set_title("Choose folder for commands");
+                            if let Some(dir) = start {
+                                if dir.is_dir() {
+                                    dialog = dialog.set_directory(&dir);
+                                }
+                            }
+                            dialog.pick_folder().map(|p| p.to_string_lossy().into_owned())
+                        })
+                        .await
+                    },
+                    |r| Message::Ports(PortsMsg::DirectoryPicked(r)),
+                )
+            }
+            PortsMsg::DirectoryPicked(result) => {
+                match result {
+                    Ok(Some(path)) => {
+                        let dir = PathBuf::from(path);
+                        if dir.is_dir() {
+                            self.ports_ui.cwd_override = Some(dir.clone());
+                            self.toast_success(format!("Commands now run in {}", dir.display()));
+                        } else {
+                            self.toast_error("That folder no longer exists. Choose another folder.");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => self.toast_error(format!("Could not open the folder picker: {e}")),
+                }
+                Task::none()
+            }
+            PortsMsg::ClearDirectory => {
+                self.ports_ui.cwd_override = None;
+                match self.ports_default_cwd() {
+                    Some(dir) => self.toast_success(format!("Commands now run in {}", dir.display())),
+                    None => self.toast(BadgeKind::Info, "Folder choice cleared. Choose a folder before running commands."),
+                }
+                Task::none()
+            }
         }
     }
 
@@ -162,7 +217,7 @@ impl App {
             return Task::none();
         }
         let Some(cwd) = self.ports_cwd() else {
-            self.toast_error("Open a local repository or workspace first. Development commands run inside that folder.");
+            self.toast_error("Choose a folder in Quick commands (or open a local repository) first. Development commands run inside that folder.");
             return Task::none();
         };
         match self.ports.start_job(&command, &cwd, label.clone()) {

@@ -1,9 +1,9 @@
-//! Port manager screen: listening ports, quick dev commands, managed processes and
-//! cloudflared quick tunnels for the repository Patchwork has open.
+//! Port manager screen: listening ports, command folder, quick dev commands, managed
+//! processes and cloudflared quick tunnels.
 
 use crate::app::App;
 use crate::message::Message;
-use crate::ports::{CloudflareTunnel, PortJob, TunnelState, PRESETS};
+use crate::ports::{CloudflareTunnel, PortJob, PortKind, TunnelState, PRESETS};
 use crate::state::{CommandId, PortsMsg};
 use crate::theme::Colors;
 use crate::ui::common::*;
@@ -38,16 +38,121 @@ pub fn view(app: &App) -> El<'_> {
 
     let mut col = Column::new().spacing(14).width(Length::Fill);
 
+    // ----- Command folder (kept at the top so it is easy to find) -----
+    let cwd = app.ports_cwd();
+    let default_cwd = app.ports_default_cwd();
+    let has_override = ui.cwd_override.is_some();
+    let mut cwd_col = Column::new().spacing(6).width(Length::Fill);
+    let cwd_line: El<'_> = match &cwd {
+        Some(p) => row![
+            small(c, if has_override { "Commands run in this folder:" } else { "Commands run in (open repository):" }),
+            mono(c, p.display().to_string(), 12.0),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into(),
+        None => row![
+            icons::icon("alert", 14.0, c.warning),
+            small(c, "No folder selected. Choose a folder so commands know where to run."),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into(),
+    };
+    let mut dir_actions = Row::new()
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .push(btn_icon(
+            c,
+            "folder-open",
+            Some("Change folder…"),
+            Some(Message::Ports(PortsMsg::ChooseDirectory)),
+            ButtonKind::Primary,
+        ));
+    if has_override {
+        dir_actions = dir_actions.push(btn(
+            c,
+            if default_cwd.is_some() { "Use repository folder" } else { "Clear folder" },
+            Some(Message::Ports(PortsMsg::ClearDirectory)),
+            ButtonKind::Ghost,
+        ));
+    }
+    cwd_col = cwd_col.push(cwd_line).push(dir_actions);
+    col = col.push(section(
+        c,
+        "Command folder",
+        Some(small(c, "Quick commands and presets run here")),
+        card(c, cwd_col),
+    ));
+
     // ----- Open ports -----
-    let listeners_body: El<'_> = if ports.listeners.is_empty() {
+    let show_all = ui.show_all_ports;
+    let total_listeners = ports.listeners.len();
+    let developer_count = ports.listeners.iter().filter(|l| ports.listener_visible(l, false)).count();
+    let visible_listeners: Vec<&crate::ports::Listener> = ports
+        .listeners
+        .iter()
+        .filter(|l| ports.listener_visible(l, show_all))
+        .collect();
+    let hidden_count = total_listeners - developer_count;
+    let listening_subtitle = if show_all {
+        format!("{total_listeners} listening")
+    } else {
+        format!("{developer_count} developer of {total_listeners} listening")
+    };
+    let filter_bar: El<'_> = row![
+        small(
+            c,
+            if show_all {
+                format!("Showing all {total_listeners} listening port(s).")
+            } else if hidden_count > 0 {
+                format!("Showing {developer_count} developer port(s); {hidden_count} app/service port(s) hidden.")
+            } else {
+                format!("Showing {developer_count} developer port(s); no hidden ports.")
+            },
+        ),
+        hfill(),
+        btn_sm(
+            c,
+            "Developer ports",
+            Some(Message::Ports(PortsMsg::SetShowAllPorts(false))),
+            if show_all { ButtonKind::Secondary } else { ButtonKind::Primary },
+        ),
+        btn_sm(
+            c,
+            "All ports",
+            Some(Message::Ports(PortsMsg::SetShowAllPorts(true))),
+            if show_all { ButtonKind::Primary } else { ButtonKind::Secondary },
+        ),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into();
+    let listeners_body: El<'_> = if total_listeners == 0 {
         empty(
             c,
             "globe",
             "No listening TCP ports found",
             "Start a dev server or another local service, then refresh. Patchwork scans TCP listeners every few seconds.",
         )
+    } else if visible_listeners.is_empty() {
+        card(
+            c,
+            Column::new()
+                .spacing(0)
+                .width(Length::Fill)
+                .push(container(filter_bar).padding([8, 10]))
+                .push(empty(
+                    c,
+                    "filter",
+                    "No developer ports found",
+                    &format!("{hidden_count} app or Windows service port(s) are hidden. Choose All ports to see them, or start a dev server."),
+                )),
+        )
     } else {
         let mut rows = Column::new().spacing(0).width(Length::Fill);
+        rows = rows.push(container(filter_bar).padding([8, 10]));
         rows = rows.push(
             container(
                 row![
@@ -62,8 +167,9 @@ pub fn view(app: &App) -> El<'_> {
             )
             .padding([4, 8]),
         );
-        for l in &ports.listeners {
+        for l in &visible_listeners {
             let port = l.port;
+            let kind = ports.listener_kind(l);
             let job_id = ports
                 .jobs
                 .iter()
@@ -71,6 +177,13 @@ pub fn view(app: &App) -> El<'_> {
                 .map(|j| j.id);
             let open_url = format!("http://127.0.0.1:{port}");
             let cc = *c;
+            let mut process_cell = Row::new()
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .push(text(l.process.clone()).size(12.5).color(c.text));
+            if show_all {
+                process_cell = process_cell.push(port_kind_badge(c, kind));
+            }
             // Sharing exposes a local port to the public internet, so it takes two clicks,
             // and it is unavailable until cloudflared has been found.
             let share_action: El<'_> = if !cloudflared_ready {
@@ -95,7 +208,7 @@ pub fn view(app: &App) -> El<'_> {
                     row![
                         container(text(format!(":{port}")).size(13.0).color(c.accent).font(MONO)).width(Length::Fixed(70.0)),
                         container(mono(c, l.address.clone(), 12.0)).width(Length::Fixed(170.0)),
-                        container(text(l.process.clone()).size(12.5).color(c.text)).width(Length::Fill),
+                        container(process_cell).width(Length::Fill),
                         container(mono(c, l.pid.to_string(), 12.0)).width(Length::Fixed(70.0)),
                         row![
                             btn_sm(c, "Open", Some(Message::OpenUrl(open_url)), ButtonKind::Ghost),
@@ -120,37 +233,20 @@ pub fn view(app: &App) -> El<'_> {
     col = col.push(section(
         c,
         "Open ports",
-        Some(small(c, format!("{} listening", ports.listeners.len()))),
+        Some(small(c, listening_subtitle)),
         listeners_body,
     ));
 
     // ----- Quick commands -----
-    let cwd = app
-        .local
-        .current
-        .as_ref()
-        .map(|r| r.path.clone())
-        .or_else(|| app.workspace_paths().into_iter().next());
-    let cwd_line: El<'_> = match &cwd {
-        Some(p) => row![
-            small(c, "Runs in"),
-            mono(c, p.display().to_string(), 12.0),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into(),
-        None => row![
-            icons::icon("alert", 14.0, c.warning),
-            small(c, "Open a local repository (Local changes) or a workspace folder so commands know where to run."),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into(),
+    let command_placeholder = if has_override {
+        "Command to run in the chosen folder (for example: npm run dev)"
+    } else {
+        "Command to run in the open repository folder (for example: npm run dev)"
     };
     let run_row = row![
         container(input_submit(
             c,
-            "Command to run in the project folder (for example: npm run dev)",
+            command_placeholder,
             &ui.command_input,
             |v| Message::Ports(PortsMsg::CommandChanged(v)),
             Some(Message::Ports(PortsMsg::RunCommand)),
@@ -178,7 +274,7 @@ pub fn view(app: &App) -> El<'_> {
     }
     let quick_hint = small(
         c,
-        "Presets start in the folder above. Patchwork shows the process output and matches the port it listens on.",
+        "Commands and presets start in the Command folder at the top of this screen. Use Change folder there to pick a different folder; running processes keep the folder they started in.",
     );
     col = col.push(section(
         c,
@@ -187,7 +283,6 @@ pub fn view(app: &App) -> El<'_> {
         Column::new()
             .spacing(8)
             .width(Length::Fill)
-            .push(cwd_line)
             .push(run_row)
             .push(presets_col)
             .push(quick_hint)
@@ -325,6 +420,14 @@ pub fn view(app: &App) -> El<'_> {
         actions,
         col.into(),
     )
+}
+
+fn port_kind_badge<'a>(c: &Colors, kind: PortKind) -> El<'a> {
+    match kind {
+        PortKind::Developer => badge(c, "Dev", BadgeKind::Accent),
+        PortKind::Application => badge(c, "App", BadgeKind::Neutral),
+        PortKind::System => badge(c, "System", BadgeKind::Neutral),
+    }
 }
 
 fn job_status_badge<'a>(c: &Colors, j: &PortJob) -> El<'a> {

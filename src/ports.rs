@@ -1,5 +1,6 @@
-//! Port manager: discovers real TCP listeners, runs development commands inside the
-//! current repository folder, and exposes local ports through cloudflared quick tunnels.
+//! Port manager: discovers real TCP listeners, runs development commands inside the chosen
+//! folder (or the open repository folder by default), and exposes local ports through
+//! cloudflared quick tunnels.
 //!
 //! Everything here executes real processes (`netstat`, `tasklist`, `cmd.exe`, `cloudflared`).
 //! No port or tunnel state is simulated.
@@ -20,6 +21,46 @@ pub struct Listener {
     pub port: u16,
     pub pid: u32,
     pub process: String,
+}
+
+/// Broad category used to keep app and Windows service ports out of the default list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortKind {
+    Developer,
+    Application,
+    System,
+}
+
+/// Classifies a listener by its process image name.
+pub fn classify_process(process: &str) -> PortKind {
+    const SYSTEM: &[&str] = &[
+        "system", "idle", "registry", "smss", "csrss", "wininit", "services", "lsass",
+        "winlogon", "svchost", "spoolsv", "taskhost", "taskhostw", "dwm", "sihost",
+        "fontdrvhost", "searchindexer", "searchhost", "searchapp", "runtimebroker",
+        "shellexperiencehost", "startmenuexperiencehost", "textinputhost", "ctfmon",
+        "conhost", "dllhost", "msdtc", "winmgmt", "wmiprvse", "wudfhost", "audiodg",
+        "securityhealthservice", "securityhealthexperiencehost", "smartscreen", "msmpeng",
+        "nissrv", "lsaiso", "logonui", "unsecapp", "backgroundtaskhost",
+        "applicationframehost", "systemsettings", "lockapp", "widgets", "widgetservice",
+    ];
+    const DEVELOPER: &[&str] = &[
+        "node", "nodejs", "cargo", "rustc", "rust-analyzer", "go", "dotnet", "bun", "deno",
+        "php", "php-cgi", "ruby", "rails", "cloudflared", "docker", "code", "codium",
+        "cursor", "devenv", "msbuild", "flutter", "dart", "gradle", "mvn", "mysqld",
+        "postgres", "pg_ctl", "redis-server", "mongod", "ngrok", "nginx", "httpd", "caddy",
+    ];
+    const DEVELOPER_PREFIXES: &[&str] = &[
+        "node", "python", "java", "vite", "webpack", "com.docker", "wsl",
+    ];
+    let lower = process.trim().to_ascii_lowercase();
+    let name = lower.strip_suffix(".exe").unwrap_or(&lower);
+    if SYSTEM.contains(&name) || lower.starts_with("pid ") {
+        return PortKind::System;
+    }
+    if DEVELOPER.contains(&name) || DEVELOPER_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        return PortKind::Developer;
+    }
+    PortKind::Application
 }
 
 #[derive(Clone, Debug)]
@@ -207,6 +248,26 @@ impl PortManager {
         }
     }
 
+    /// True when a listener belongs to a managed job or a shared tunnel port.
+    pub fn is_managed_listener(&self, l: &Listener) -> bool {
+        self.jobs.iter().any(|j| j.running() && (j.port == Some(l.port) || j.pid == Some(l.pid)))
+            || self.tunnels.iter().any(|t| t.port == l.port && matches!(t.state(), TunnelState::Starting | TunnelState::Running))
+    }
+
+    /// Category for the Open ports filter: managed jobs and shared ports always count as developer ports.
+    pub fn listener_kind(&self, l: &Listener) -> PortKind {
+        if self.is_managed_listener(l) {
+            PortKind::Developer
+        } else {
+            classify_process(&l.process)
+        }
+    }
+
+    /// True when a listener is visible with the current filter (`show_all` reveals app and service ports).
+    pub fn listener_visible(&self, l: &Listener, show_all: bool) -> bool {
+        show_all || self.listener_kind(l) == PortKind::Developer
+    }
+
     /// Resolves `cloudflared` from an explicit path, `PATH`, or the default install locations.
     pub fn detect_cloudflared(&mut self, preferred: &str) -> Option<String> {
         let pref = preferred.trim();
@@ -316,7 +377,7 @@ impl PortManager {
             return Err("Enter a command to run.".to_string());
         }
         if !cwd.is_dir() {
-            return Err(format!("Folder not found: {}. Open a local repository first.", cwd.display()));
+            return Err(format!("Folder not found: {}. Choose another folder with Change folder… or open a local repository.", cwd.display()));
         }
         let mut cmd = Command::new("cmd.exe");
         cmd.arg("/D").arg("/S").arg("/C").arg(command);
@@ -839,5 +900,68 @@ mod tests {
         // A brand new port opened by a child process is attributed to the waiting job.
         pm.set_listeners(vec![l(135, 4, "svchost.exe"), l(9001, 77, "node.exe")]);
         assert_eq!(pm.jobs[0].port, Some(9001));
+    }
+
+    #[test]
+    fn processes_are_classified_for_the_port_filter() {
+        assert_eq!(classify_process("node.exe"), PortKind::Developer);
+        assert_eq!(classify_process("python3.12.exe"), PortKind::Developer);
+        assert_eq!(classify_process("cloudflared.exe"), PortKind::Developer);
+        assert_eq!(classify_process("svchost.exe"), PortKind::System);
+        assert_eq!(classify_process("System"), PortKind::System);
+        assert_eq!(classify_process("PID 123"), PortKind::System);
+        assert_eq!(classify_process("Spotify.exe"), PortKind::Application);
+        assert_eq!(classify_process("Discord.exe"), PortKind::Application);
+        assert_eq!(classify_process("Nextcloud.exe"), PortKind::Application);
+        assert_eq!(classify_process("sshd.exe"), PortKind::Application);
+        assert_eq!(classify_process("my-server.exe"), PortKind::Application);
+    }
+
+    #[test]
+    fn default_port_filter_hides_app_and_service_ports() {
+        let pm = PortManager::new();
+        let l = |port, pid, name: &str| Listener { address: format!("127.0.0.1:{port}"), port, pid, process: name.into() };
+        let svc = l(135, 4, "svchost.exe");
+        let spotify = l(57621, 50, "Spotify.exe");
+        let node = l(3000, 60, "node.exe");
+        assert!(pm.listener_visible(&node, false));
+        assert!(!pm.listener_visible(&spotify, false));
+        assert!(!pm.listener_visible(&svc, false));
+        assert!(pm.listener_visible(&spotify, true));
+        let shown = [&svc, &spotify, &node].into_iter().filter(|l| pm.listener_visible(l, false)).count();
+        assert_eq!(shown, 1);
+    }
+
+    #[test]
+    fn managed_ports_are_always_developer_ports() {
+        let mut pm = PortManager::new();
+        let l = |port, pid, name: &str| Listener { address: format!("127.0.0.1:{port}"), port, pid, process: name.into() };
+        let svc = l(135, 4, "svchost.exe");
+        let spotify = l(57621, 50, "Spotify.exe");
+        let custom = l(9999, 42, "my-server.exe");
+        assert_eq!(pm.listener_kind(&svc), PortKind::System);
+        assert_eq!(pm.listener_kind(&spotify), PortKind::Application);
+        assert_eq!(pm.listener_kind(&custom), PortKind::Application);
+        let out = Arc::new(Mutex::new(String::new()));
+        pm.next_job_id = 1;
+        pm.jobs.push(PortJob {
+            id: 1,
+            name: "custom".into(),
+            command: "my-server".into(),
+            cwd: std::env::temp_dir(),
+            pid: Some(42),
+            expected_port: None,
+            port: Some(9999),
+            awaiting_port: false,
+            started: Instant::now(),
+            exited: None,
+            stopped: false,
+            error: None,
+            output: out,
+            child: Arc::new(Mutex::new(None)),
+        });
+        assert_eq!(pm.listener_kind(&custom), PortKind::Developer);
+        assert_eq!(pm.listener_kind(&svc), PortKind::System);
+        assert_eq!(pm.listener_kind(&spotify), PortKind::Application);
     }
 }

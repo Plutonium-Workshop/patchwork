@@ -90,6 +90,8 @@ pub struct App {
 
 impl App {
     pub fn new() -> (App, Task<Message>) {
+        // Remove installers and helper scripts left behind by earlier in-place updates.
+        crate::update::self_update::cleanup_stale_files(&crate::update::self_update::updates_dir());
         let (db, db_error) = match Db::open(&crate::util::db_path()) {
             Ok(db) => (db, None),
             Err(e) => {

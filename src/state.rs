@@ -225,6 +225,7 @@ pub enum PendingAction {
     DeleteRemoteFile { owner: String, repo: String, path: String, sha: String, branch: String },
     ForcePush,
     CloseEditorFile { id: u64 },
+    InstallUpdate,
 }
 
 /// Free-text prompt dialog used for actions that need one value (for example a repository transfer).
@@ -675,11 +676,12 @@ pub struct UpdateState {
     pub last_checked: Option<i64>,
     pub downloading: bool,
     pub downloaded_path: Option<String>,
+    pub installing: bool,
 }
 
 impl Default for UpdateState {
     fn default() -> Self {
-        UpdateState { checking: false, result: None, last_checked: None, downloading: false, downloaded_path: None }
+        UpdateState { checking: false, result: None, last_checked: None, downloading: false, downloaded_path: None, installing: false }
     }
 }
 
@@ -2346,7 +2348,6 @@ pub enum SettingsMsg {
     ClearHttpCache,
     CacheCleared(Result<usize, String>),
     CheckUpdates,
-    DownloadUpdate,
     InstallUpdate,
     OpenReleasePage,
     Logout(i64),
@@ -2394,6 +2395,10 @@ pub enum PortsMsg {
     CloudflaredPathChanged(String),
     SaveCloudflaredPath,
     RefreshCloudflared,
+    SetShowAllPorts(bool),
+    ChooseDirectory,
+    DirectoryPicked(Result<Option<String>, String>),
+    ClearDirectory,
 }
 
 pub struct PortsUiState {
@@ -2409,6 +2414,10 @@ pub struct PortsUiState {
     pub expanded_at: Instant,
     /// Port waiting for the user to confirm a public cloudflared share.
     pub share_confirm: Option<u16>,
+    /// Show app and Windows service ports too (hidden by default).
+    pub show_all_ports: bool,
+    /// Folder chosen for new commands/presets; `None` uses the open repository or workspace.
+    pub cwd_override: Option<PathBuf>,
 }
 
 impl Default for PortsUiState {
@@ -2423,6 +2432,8 @@ impl Default for PortsUiState {
             expanded_tunnel: None,
             expanded_at: Instant::now(),
             share_confirm: None,
+            show_all_ports: false,
+            cwd_override: None,
         }
     }
 }

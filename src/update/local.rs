@@ -266,6 +266,14 @@ impl App {
                 let Some(cur) = self.local.current.clone() else {
                     return Task::none();
                 };
+                if self.local.busy || self.local.committing || self.local.publish_busy {
+                    return Task::none();
+                }
+                let has_conflicts = self.local.status.ready().map(|s| !s.conflicted().is_empty()).unwrap_or(false);
+                if has_conflicts {
+                    self.toast(BadgeKind::Warning, "Resolve the conflicted files before staging all changes.");
+                    return Task::none();
+                }
                 git_task(cur.path, move |g| g.stage_all().map(|_| "All changes staged.".to_string()).map_err(|e| e.to_string()), |r| op_done("Stage all", r, true))
             }
             LocalMsg::UnstageAll => {
@@ -276,7 +284,7 @@ impl App {
             }
             LocalMsg::DiscardFile(path) => {
                 if self.settings.confirm_discard {
-                    self.confirm("Discard changes?", &format!("All uncommitted changes in {path} are permanently lost. This cannot be undone."), "Discard changes", true, PendingAction::DiscardFiles { paths: vec![path] });
+                    self.confirm("Discard changes?", &format!("Unstaged changes in {path} are permanently lost. Staged changes are kept. This cannot be undone."), "Discard changes", true, PendingAction::DiscardFiles { paths: vec![path] });
                     Task::none()
                 } else {
                     self.discard_files(vec![path])
@@ -291,7 +299,7 @@ impl App {
                     return Task::none();
                 }
                 if self.settings.confirm_discard {
-                    self.confirm("Discard all changes?", &format!("All uncommitted changes in {} file(s) are permanently lost. This cannot be undone.", paths.len()), "Discard all changes", true, PendingAction::DiscardFiles { paths });
+                    self.confirm("Discard all changes?", &format!("Unstaged changes in {} file(s) are permanently lost. Staged changes are kept. This cannot be undone.", paths.len()), "Discard all changes", true, PendingAction::DiscardFiles { paths });
                     Task::none()
                 } else {
                     self.discard_files(paths)
@@ -798,7 +806,7 @@ impl App {
             cur.path,
             move |g| {
                 if !tracked.is_empty() {
-                    g.discard_tracked(&tracked).map_err(|e| e.to_string())?;
+                    g.discard_unstaged(&tracked).map_err(|e| e.to_string())?;
                 }
                 if !untracked.is_empty() {
                     g.delete_untracked(&untracked).map_err(|e| e.to_string())?;

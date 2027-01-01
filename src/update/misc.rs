@@ -1213,6 +1213,7 @@ impl App {
 
     pub(crate) fn execute_pending(&mut self, action: PendingAction) -> Task<Message> {
         match action {
+            PendingAction::InstallUpdate => self.download_update_task(),
             PendingAction::DeleteRepo { owner, repo } => {
                 let Some(gh) = self.api_client() else {
                     return Task::none();
@@ -1679,17 +1680,28 @@ impl App {
                 Task::none()
             }
             SettingsMsg::CheckUpdates => self.check_updates_task(),
-            SettingsMsg::DownloadUpdate => self.download_update_task(),
             SettingsMsg::InstallUpdate => {
-                let Some(path) = self.update.downloaded_path.clone() else {
-                    self.toast(BadgeKind::Warning, "Download an update first.");
+                if self.update.installing || self.update.downloading {
                     return Task::none();
-                };
-                let p = path.clone();
-                Task::perform(
-                    crate::update::run_blocking(move || std::process::Command::new(&p).arg("/SILENT").spawn().map(|_| format!("Installer started: {p}")).map_err(|e| format!("Could not start the installer: {e}"))),
-                    |r| Message::Update(UpdateMsg::InstallStarted(r.and_then(|x| x))),
-                )
+                }
+                if self.update.downloaded_path.is_some() {
+                    return self.install_downloaded_update();
+                }
+                if let Some(Ok(Some(info))) = &self.update.result {
+                    if info.asset_url.is_some() && info.asset_name.is_some() {
+                        let version = info.version.clone();
+                        self.confirm(
+                            &format!("Install Patchwork {version}?"),
+                            "Patchwork closes, installs the update in place and starts again in the new version. Save your work before you continue.",
+                            "Update and restart",
+                            false,
+                            PendingAction::InstallUpdate,
+                        );
+                        return Task::none();
+                    }
+                }
+                self.toast(BadgeKind::Warning, "Check for updates first.");
+                Task::none()
             }
             SettingsMsg::OpenReleasePage => {
                 if let Some(Ok(Some(info))) = &self.update.result {

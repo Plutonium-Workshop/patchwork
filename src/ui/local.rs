@@ -661,6 +661,7 @@ fn changes_tab<'a>(app: &'a App) -> El<'a> {
 
     let unstaged: Vec<&ChangedFile> = status.unstaged();
     if !unstaged.is_empty() {
+        let busy = app.local.busy || app.local.committing || app.local.publish_busy;
         let head = Row::new()
             .spacing(8)
             .align_y(Alignment::Center)
@@ -668,6 +669,12 @@ fn changes_tab<'a>(app: &'a App) -> El<'a> {
             .push(badge(c, unstaged.len().to_string(), BadgeKind::Warning))
             .push(hfill())
             .push(btn_sm(c, "View all", Some(lmsg(LocalMsg::SelectAllDiff { staged: false })), ButtonKind::Ghost))
+            .push(btn_sm(
+                c,
+                "Stage all",
+                if busy { None } else { Some(lmsg(LocalMsg::StageAll)) },
+                ButtonKind::Primary,
+            ))
             .push(btn_sm(c, "Discard all", Some(lmsg(LocalMsg::DiscardAll)), ButtonKind::Danger));
         let mut list = Column::new().spacing(6).width(Length::Fill).push(head);
         for f in &unstaged {

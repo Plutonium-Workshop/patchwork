@@ -333,6 +333,17 @@ impl Git {
         }
     }
 
+    /// Discards unstaged worktree changes for tracked files back to the index. Staged changes
+    /// are kept, which matters for partially staged files.
+    pub fn discard_unstaged(&self, paths: &[String]) -> Result<(), GitError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut args: Vec<&str> = vec!["checkout", "-q", "--"];
+        args.extend(paths.iter().map(|s| s.as_str()));
+        self.run(&args).map(|_| ())
+    }
+
     /// Discards worktree changes for tracked files (staged and unstaged) back to HEAD.
     pub fn discard_tracked(&self, paths: &[String]) -> Result<(), GitError> {
         if paths.is_empty() {
@@ -1102,7 +1113,8 @@ impl RepoStatus {
         self.files.iter().filter(|f| f.is_staged()).collect()
     }
     pub fn unstaged(&self) -> Vec<&ChangedFile> {
-        self.files.iter().filter(|f| !f.is_staged() && !f.is_conflicted()).collect()
+        // Includes partially staged files: they have both staged and unstaged changes.
+        self.files.iter().filter(|f| f.is_unstaged()).collect()
     }
     pub fn conflicted(&self) -> Vec<&ChangedFile> {
         self.files.iter().filter(|f| f.is_conflicted()).collect()
@@ -1740,6 +1752,30 @@ mod tests {
         assert_eq!(meta.author, "Patchwork Test");
         assert_eq!(meta.body(), "Adds files");
         assert_eq!(log[0].refs.first().map(|s| s.as_str()), Some("main"));
+    }
+
+    #[test]
+    fn partially_staged_files_appear_in_both_lists() {
+        let repo = temp_repo();
+        write(&repo, "a.txt", "one\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("base", "", false).unwrap();
+
+        write(&repo, "a.txt", "two\n");
+        repo.git.stage(&["a.txt".into()]).unwrap();
+        write(&repo, "a.txt", "three\n");
+        let st = repo.git.status().unwrap();
+        let f = st.files.iter().find(|f| f.path == "a.txt").unwrap();
+        assert!(f.is_staged() && f.is_unstaged());
+        assert_eq!(st.staged().len(), 1);
+        assert_eq!(st.unstaged().len(), 1);
+
+        // Discarding unstaged changes keeps the staged version.
+        repo.git.discard_unstaged(&["a.txt".into()]).unwrap();
+        assert_eq!(std::fs::read_to_string(repo.dir.join("a.txt")).unwrap(), "two\n");
+        let st = repo.git.status().unwrap();
+        assert_eq!(st.staged().len(), 1);
+        assert!(st.unstaged().is_empty());
     }
 
     #[test]

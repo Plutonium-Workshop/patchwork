@@ -132,8 +132,9 @@ SQLite file at `%LOCALAPPDATA%\Patchwork\patchwork.db` (`util::db_path()`), open
 ## 10. Updater
 
 - `check_updates_task` reads `settings.update_repo` (`owner/repo`, optional `https://github.com/` prefix stripped) and asks the GitHub Releases API for the latest release, comparing versions (`version_is_newer`). Asset preference: `*setup.exe`, then any `.exe`, then `.msi`.
-- `download_update_task` streams the asset to the app data folder with a size cap (64 MB) and reports the saved path.
-- `InstallUpdate` launches the downloaded file with `/SILENT` and reports the result. This is an external installer, not an in-place patch.
+- `download_update_task` streams the asset to `%LOCALAPPDATA%\Patchwork\updates` with a size cap (64 MB) and reports the saved path.
+- `install_downloaded_update` (`src/update/self_update.rs`) writes a hidden PowerShell helper (`apply-update.ps1`, UTF-8 with BOM for Windows PowerShell 5.1) and launches it with a hidden `powershell.exe`. The helper takes an exclusive lock file (`apply-update.lock`), waits up to 30 s for the current PID to exit, runs `.exe` installers with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` (or `msiexec /i <file> /qn /norestart` for `.msi`), logs start, launch errors and the installer exit code, resolves the install folder from the Inno uninstall key `{7E2B1F4C-9A3D-4C6E-B0F5-2D8A6C1E4B97}_is1` (preferring the entry whose `DisplayVersion` matches the release version and falling back to the current exe path), restarts Patchwork and deletes the installer, lock and helper. `UpdateMsg::InstallStarted(Ok)` saves settings, closes terminals and stops managed ports before `iced::exit()`.
+- `App::new` calls `cleanup_stale_files` to remove old update packages and helper files while keeping `last-update.log`; it skips cleanup while the helper holds the lock file. The Settings flow confirms first (`PendingAction::InstallUpdate`), downloads and then starts the helper automatically; if the helper fails to start, the downloaded package is kept and **Update and restart** can retry it.
 
 ## 11. Windows integration (`src/windows.rs`)
 

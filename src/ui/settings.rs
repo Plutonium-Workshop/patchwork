@@ -1024,7 +1024,7 @@ fn updates_section<'a>(app: &'a App) -> El<'a> {
     ));
     check_row = check_row.push(small(
         c,
-        format!("Installed version: {}. Updates are installed by running the downloaded installer.", env!("CARGO_PKG_VERSION")),
+        format!("Installed version: {}. Updates download in the background, install in place and restart Patchwork.", env!("CARGO_PKG_VERSION")),
     ));
     blocks.push(check_row.into());
 
@@ -1088,13 +1088,20 @@ fn updates_section<'a>(app: &'a App) -> El<'a> {
                     "This release has no installer asset attached. Open the release page to download it manually.",
                 )),
             }
+            let busy = u.downloading || u.installing;
+            let update_label = if u.downloading {
+                "Downloading…"
+            } else if u.installing {
+                "Starting update…"
+            } else {
+                "Update and restart"
+            };
             let mut actions = iced::widget::Row::new().spacing(8).align_y(Alignment::Center);
-            let dl_label = if u.downloading { "Downloading…" } else { "Download update" };
             actions = actions.push(btn_icon(
                 c,
                 "download",
-                Some(dl_label),
-                if has_asset && !u.downloading { Some(smsg(SettingsMsg::DownloadUpdate)) } else { None },
+                Some(update_label),
+                if has_asset && !busy { Some(smsg(SettingsMsg::InstallUpdate)) } else { None },
                 ButtonKind::Primary,
             ));
             actions = actions.push(btn_icon(
@@ -1105,29 +1112,18 @@ fn updates_section<'a>(app: &'a App) -> El<'a> {
                 ButtonKind::Secondary,
             ));
             body = body.push(actions);
-            if let Some(path) = &u.downloaded_path {
+            if u.downloading {
+                body = body.push(loading(c, "Downloading the update from GitHub…"));
+            } else if u.installing {
+                body = body.push(loading(c, "Starting the installer. Patchwork will restart…"));
+            }
+            if u.downloaded_path.is_some() && !busy {
                 body = body.push(notice(
                     c,
                     BadgeKind::Success,
-                    format!("Installer downloaded to {path}."),
+                    "The update package is ready. Press Update and restart to apply it.",
                     None,
                 ));
-                body = body.push(
-                    iced::widget::Row::new()
-                        .spacing(10)
-                        .align_y(Alignment::Center)
-                        .push(btn_icon(
-                            c,
-                            "package",
-                            Some("Install update"),
-                            Some(smsg(SettingsMsg::InstallUpdate)),
-                            ButtonKind::Primary,
-                        ))
-                        .push(small(
-                            c,
-                            "Runs the downloaded installer in silent mode. Save your work before you install; the installer can close or replace the running app.",
-                        )),
-                );
             }
             blocks.push(subbox(c, body));
         }
