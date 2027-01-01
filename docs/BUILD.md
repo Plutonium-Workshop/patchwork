@@ -69,6 +69,7 @@ Packaging assets live in `installer/` and `scripts/`:
 | `scripts/make-icon.ps1` | Runs `cargo run --quiet --example mkicon` to regenerate `assets/logo-mark.png`, `assets/icon-256.png` and `assets/icon.ico` from the brandmark PNG (no external PowerShell modules needed) |
 | `installer/patchwork.iss` | Inno Setup 6 script: installs `patchwork.exe`, Start Menu and optional desktop shortcuts with the AppUserModelID `Patchwork.Patchwork.Desktop`, registers the `patchwork://` protocol under `HKCU`, and uninstalls cleanly |
 | `scripts/package.ps1` | Builds the release binary and, when Inno Setup is installed (`ISCC.exe` on `PATH` or in `%LOCALAPPDATA%\Programs\Inno Setup 6` / `C:\Program Files (x86)\Inno Setup 6`), compiles the installer into `dist\` |
+| `scripts/release.ps1` | One-command release after you commit on `main`: bumps the version, runs tests and `scripts/package.ps1`, commits and tags `Release vX.Y.Z`, pushes `main` and the tag, and publishes a GitHub release with generated notes and the installer asset (see Automated release) |
 
 Typical release build:
 
@@ -80,6 +81,37 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1
 `scripts\package.ps1 -SkipBuild` compiles the installer from the existing `target\release\patchwork.exe`; `-NoInstaller` stops after the release build. If Inno Setup is not installed, the script prints instructions and leaves the release binary in `target\release\`.
 
 For the 0.1.0 installer, Inno Setup 6.7.3 was installed per-user (`%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe`) and `scripts\package.ps1 -SkipBuild` compiled the script to `dist\Patchwork-Setup-0.1.0.exe`. That build was test-installed silently per-user into a temp folder (`/VERYSILENT /CURRENTUSER /NOICONS /DIR=...`): the installed app started and the uninstaller removed the files and registry keys. The interactive wizard and the Start Menu/desktop shortcuts were not clicked through.
+
+## Automated release
+
+`scripts\release.ps1` turns new commits into a new version, a new installer and a GitHub release with a generated change summary. Commit your changes on `main` first, then run it from the repository root:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -DryRun   # preview only
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1           # build, push and publish
+```
+
+What the script does:
+
+1. **Preflight.** Requires a clean working tree on `main` (for a real run), fetches `origin main` and stops if local `main` is behind it. Reads `owner` and `repo` from the `origin` remote URL, which must be a GitHub URL.
+2. **Version.** Finds the newest `vX.Y.Z` tag reachable from `HEAD` and requires at least one new commit since that tag. The next version is a patch bump by default (`-Bump minor` or `-Bump major` changes that); if `Cargo.toml` already holds a version higher than the latest tag, that version is used instead. `-Version X.Y.Z` sets an exact version, which must be higher than the latest tag. Without any tags the `Cargo.toml` version is used. When the chosen version already equals the `Cargo.toml` version (a pre-bumped version ahead of the latest tag, a repository without tags, or a matching `-Version`), no version commit is made and the tag is placed on the current `HEAD`.
+3. **Build.** If the version changes, writes it to `Cargo.toml` and to the `patchwork` entry in `Cargo.lock`; then runs `cargo test --lib` (unless `-SkipTests`) and `scripts\package.ps1`, and checks that `dist\Patchwork-Setup-X.Y.Z.exe` exists. If tests or the build fail, both Cargo files are restored (when they were changed) and nothing is committed.
+4. **Commit, tag, push.** If the version changed, commits only `Cargo.toml` and `Cargo.lock` as `Release vX.Y.Z`; creates the tag `vX.Y.Z` at that release commit (or at the current `HEAD` when no version commit was needed); then pushes `main` and the tag to `origin`.
+5. **GitHub release.** Creates the release as a draft, uploads the installer, then publishes the release as the latest one (running again, or with `-Resume`, updates the existing release or draft for the tag and replaces an asset with the same name). The notes are built from commit subjects since the previous tag: `feat:`/`feature:` prefixes go under **Features**, `fix:`/`bugfix:` under **Fixes**, and all other subjects under **Other changes**, each with a 7-character commit link, followed by a compare link to the previous tag. An **Installer** section lists the asset name, SHA-256 and size. The installer is uploaded as `Patchwork-Setup-X.Y.Z.exe` and the release URL is printed. A copy of the notes is written to `dist\Release-Notes-vX.Y.Z.md`.
+
+| Option | Effect |
+|---|---|
+| `-DryRun` | Shows the next version, tag, installer name and release notes, then exits. Changes no files, builds nothing, and makes no push or GitHub API call. Works even with uncommitted changes (it prints a note). |
+| `-Version X.Y.Z` | Release this exact version. |
+| `-Bump patch\|minor\|major` | Which part to bump when `-Version` is not given (default `patch`). |
+| `-SkipTests` | Skip `cargo test --lib` before building the installer. |
+| `-Resume` | Continue after a failed push or upload when the tag `vX.Y.Z` already exists at `HEAD` (with or without a version commit): rebuilds the installer, pushes again (safe if already pushed), and creates or updates the release. An existing asset with the same name is deleted and uploaded again. |
+
+Requirements: the same tools as `scripts\package.ps1` (Rust toolchain, C compiler, Inno Setup 6), push access to `origin` (Git Credential Manager or another configured Git credential helper), and a GitHub token that can publish releases in the repository. The token is read from `GITHUB_TOKEN`, then `GH_TOKEN`, and otherwise from the Git credential helper for `https://github.com`; the helper lookup is non-interactive and the token is never printed. Commit messages with `feat:` or `fix:` prefixes give grouped notes, but any subject is listed.
+
+The local commit and tag are created before the pushes, and the GitHub release is created only after both pushes succeed. If a push or upload fails, the script stops with the command to continue with `-Resume`. The asset name `Patchwork-Setup-X.Y.Z.exe` matches what the app's updater and the landing page Download button look for. The release stays a draft until the installer asset has been uploaded, so a failed upload does not leave a public release without its installer.
+
+Verification status: in this session the script passed a syntax check and 189 assertions in Windows PowerShell 5.1 (78 helper, 77 end-to-end and 34 version edge-case assertions), using temporary Git repositories with a local bare `origin` and a local mock of the GitHub REST API (draft-first publish, asset upload and replacement, existing draft reuse, `-Resume`, dry-run variants, build-failure restore, and no-tag / pre-bumped / matching `-Version` releases without a version commit); `-DryRun` on this repository previewed Patchwork v0.1.1 with the two commits since `v0.1.0`. The script was not executed against the live GitHub repository: no commit, tag, push or release was made with it. Because a real run requires a clean tree, commit `scripts\release.ps1` before using it.
 
 ## Troubleshooting
 

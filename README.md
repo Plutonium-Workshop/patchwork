@@ -82,6 +82,7 @@ Scopes requested by the Device Flow: `repo read:org gist notifications workflow 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map, data flow, storage schema, integration details
 - [docs/GITHUB_API.md](docs/GITHUB_API.md) — REST/GraphQL usage, scopes, rate limits, genuine API limitations
 - [docs/BUILD.md](docs/BUILD.md) — toolchains, building, testing, packaging and troubleshooting
+- [scripts/release.ps1](scripts/release.ps1) — release automation: after committing on `main`, builds a new installer, bumps the version, pushes and publishes a GitHub release with a change summary
 - [docs/TESTING.md](docs/TESTING.md) — unit test coverage, what was verified, manual end-to-end checklist
 - [`index.html`](index.html) — minimal landing page for GitHub Pages: the Patchwork brandmark with **Download** and **Source** buttons; Download resolves the latest Windows installer from the GitHub release of `Plutonium-Workshop/patchwork`
 
