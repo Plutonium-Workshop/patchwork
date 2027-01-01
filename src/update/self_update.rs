@@ -2,6 +2,7 @@
 //! for this Patchwork process to exit, runs the installer silently, starts the installed
 //! executable again and removes the temporary installer.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -49,6 +50,29 @@ fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// Rejects download errors that wrote JSON or HTML into the installer file. EXE installers
+/// must start with the DOS `MZ` header; MSI packages must start with the OLE header.
+pub(crate) fn validate_installer_file(path: &Path) -> Result<(), String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("Update file could not be opened: {e}"))?;
+    let mut header = [0u8; 8];
+    let read = file.read(&mut header).map_err(|e| format!("Update file could not be read: {e}"))?;
+    let is_msi = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("msi"))
+        .unwrap_or(false);
+    let valid = if is_msi {
+        read == header.len() && header == [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]
+    } else {
+        read >= 2 && header[0] == b'M' && header[1] == b'Z'
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("The downloaded update file is not a valid Windows installer. Try the update again.".to_string())
+    }
+}
+
 /// Builds the helper script that runs after Patchwork exits. The script starts with a UTF-8
 /// BOM because Windows PowerShell 5.1 otherwise reads BOM-less files as ANSI.
 pub fn build_helper_script(installer: &Path, current_exe: &Path, wait_pid: u32, expected_version: &str) -> String {
@@ -81,6 +105,12 @@ try {
     Write-Log "installer finished with exit code $code"
 } catch {
     Write-Log "installer failed to run: $($_.Exception.Message)"
+}
+if ($code -ne 0) {
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        [void]$shell.Popup("Patchwork could not install the update. Click OK to start Patchwork again in the current version.`nDetails: $log", 0, 'Patchwork update failed', 16)
+    } catch { }
 }
 $appKey = __APP_KEY__
 $fallback = $null
@@ -127,6 +157,7 @@ pub fn launch_update(installer: &Path, current_exe: &Path, wait_pid: u32, expect
     if !installer.is_file() {
         return Err(format!("Update file not found: {}", installer.display()));
     }
+    validate_installer_file(installer)?;
     let dir = installer.parent().map(Path::to_path_buf).unwrap_or_else(updates_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create updates folder: {e}"))?;
     let script_path = dir.join("apply-update.ps1");
@@ -166,6 +197,7 @@ mod tests {
         assert!(script.contains("apply-update.lock"));
         assert!(script.contains("FileShare]::None"));
         assert!(script.contains("installer failed to run"));
+        assert!(script.contains("Patchwork update failed"));
         assert!(script.contains("Start-Process -FilePath $launch"));
         assert!(script.contains("Remove-Item -LiteralPath $installer"));
         assert!(script.contains(UNINSTALL_KEY));
@@ -257,5 +289,25 @@ mod tests {
         let missing = std::env::temp_dir().join("patchwork-missing-update-12345.exe");
         let err = launch_update(&missing, Path::new("patchwork.exe"), 1, "1.2.3").unwrap_err();
         assert!(err.contains("Update file not found"));
+    }
+
+    #[test]
+    fn installer_signature_is_checked() {
+        let dir = std::env::temp_dir().join(format!("patchwork-update-signature-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("setup.exe");
+        std::fs::write(&exe, b"MZ\x90\x00fake installer").unwrap();
+        assert!(validate_installer_file(&exe).is_ok());
+        let bad = dir.join("setup-bad.exe");
+        std::fs::write(&bad, br#"{"message":"Not Found"}"#).unwrap();
+        assert!(validate_installer_file(&bad).unwrap_err().contains("not a valid Windows installer"));
+        let msi = dir.join("setup.msi");
+        std::fs::write(&msi, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00]).unwrap();
+        assert!(validate_installer_file(&msi).is_ok());
+        let bad_msi = dir.join("setup-bad.msi");
+        std::fs::write(&bad_msi, b"MZ not an msi").unwrap();
+        assert!(validate_installer_file(&bad_msi).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

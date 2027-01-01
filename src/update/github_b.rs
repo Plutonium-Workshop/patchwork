@@ -1364,6 +1364,10 @@ impl App {
                         iced::exit()
                     }
                     Err(e) => {
+                        // Do not keep a bad installer cached: the next attempt must download it again.
+                        if let Some(path) = self.update.downloaded_path.take() {
+                            let _ = std::fs::remove_file(path);
+                        }
                         self.toast_error(format!("Could not start the update: {e}"));
                         Task::none()
                     }
@@ -1449,6 +1453,10 @@ impl App {
                 tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("Could not create updates folder: {e}"))?;
                 let path = dir.join(super::self_update::safe_file_name(&name));
                 tokio::fs::write(&path, &bytes).await.map_err(|e| format!("Could not save update file: {e}"))?;
+                if let Err(e) = super::self_update::validate_installer_file(&path) {
+                    let _ = tokio::fs::remove_file(&path).await;
+                    return Err(e);
+                }
                 Ok(path.to_string_lossy().into_owned())
             },
             |r| Message::Update(UpdateMsg::Downloaded(r)),

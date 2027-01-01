@@ -260,9 +260,17 @@ impl GitHub {
         self
     }
 
-    fn apply_auth(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        self.apply_auth_with_accept(req, "application/vnd.github+json")
+    }
+
+    /// Adds auth and API headers with one explicit `Accept` value. Callers that need a
+    /// different media type must use this instead of appending another `Accept` header to
+    /// `apply_auth`: `RequestBuilder::header` appends, and GitHub then serves JSON metadata
+    /// instead of the requested release asset or raw file bytes.
+    fn apply_auth_with_accept(&self, mut req: reqwest::RequestBuilder, accept: &str) -> reqwest::RequestBuilder {
         req = req
-            .header(ACCEPT, "application/vnd.github+json")
+            .header(ACCEPT, accept)
             .header("X-GitHub-Api-Version", API_VERSION)
             .header(USER_AGENT, USER_AGENT_VALUE);
         if let Some(token) = &self.token {
@@ -379,7 +387,7 @@ impl GitHub {
     /// preview media types.
     pub async fn get_json_accept<T: DeserializeOwned>(&self, path_or_url: &str, query: &[(&str, String)], accept: &str) -> Result<T, ApiError> {
         let url = build_url(path_or_url, query);
-        let req = self.apply_auth(self.http.get(&url)).header(ACCEPT, accept);
+        let req = self.apply_auth_with_accept(self.http.get(&url), accept);
         let resp = req.send().await.map_err(|e| self.network_error(e))?;
         note_rate(resp.headers());
         if !resp.status().is_success() {
@@ -486,10 +494,10 @@ impl GitHub {
     /// Fetches raw bytes (raw file contents, images, logs). No ETag cache is used.
     pub async fn get_bytes(&self, path_or_url: &str, accept: Option<&str>) -> Result<Vec<u8>, ApiError> {
         let url = build_url(path_or_url, &[]);
-        let mut req = self.apply_auth(self.http.get(&url));
-        if let Some(a) = accept {
-            req = req.header(ACCEPT, a);
-        }
+        let req = self.apply_auth_with_accept(
+            self.http.get(&url),
+            accept.unwrap_or("application/vnd.github+json"),
+        );
         let resp = req.send().await.map_err(|e| self.network_error(e))?;
         let status = resp.status();
         note_rate(resp.headers());
@@ -577,6 +585,26 @@ mod tests {
         assert!(u.contains("q=repo%3Aa%2Fb%20is%3Aopen"));
         assert_eq!(encode_path("src/my file.rs"), "src/my%20file.rs");
         assert_eq!(repo_api("acme", "app"), "/repos/acme/app");
+    }
+
+    #[test]
+    fn custom_accept_replaces_default_json_accept() {
+        let gh = GitHub::anonymous();
+        let req = gh
+            .apply_auth_with_accept(
+                gh.http.get("https://api.github.com/repos/a/b/releases/assets/1"),
+                "application/octet-stream",
+            )
+            .build()
+            .unwrap();
+        let accepts: Vec<&str> = req
+            .headers()
+            .get_all(ACCEPT)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        assert_eq!(accepts, vec!["application/octet-stream"]);
+        assert_eq!(req.headers().get_all(ACCEPT).iter().count(), 1);
     }
 
     #[test]
