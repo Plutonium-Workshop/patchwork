@@ -10,7 +10,7 @@ use crate::theme::Colors;
 use crate::ui::common::{self, *};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, text, Column, Row};
+use iced::widget::{button, container, Column, Row};
 use iced::{Alignment, Color, Font, Length};
 
 const SEMI: Font = Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT };
@@ -79,7 +79,12 @@ fn local_repo_row<'a>(c: &Colors, r: &LocalRepoRow) -> El<'a> {
     if r.pinned {
         title = title.push(badge(c, "Pinned", BadgeKind::Accent));
     }
-    title = title.push(small(c, format!("opened {}", crate::util::relative_time_now(r.last_opened))));
+    let state = if r.last_opened > 0 {
+        format!("opened {}", crate::util::relative_time_now(r.last_opened))
+    } else {
+        "found in your clone folder".to_string()
+    };
+    title = title.push(small(c, state));
     let info = Column::new()
         .spacing(2)
         .width(Length::Fill)
@@ -260,7 +265,7 @@ fn local_repo_view<'a>(app: &'a App) -> El<'a> {
     let mut title = Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
-        .push(icon_btn(c, "chevron-left", Some(Message::NavBack), ButtonKind::Ghost))
+        .push(icon_btn(c, "chevron-left", Some(lmsg(LocalMsg::ShowHome)), ButtonKind::Ghost))
         .push(icons::icon("repo", 20.0, c.accent))
         .push(h1(c, cur.name.clone()));
     if detached {
@@ -275,6 +280,7 @@ fn local_repo_view<'a>(app: &'a App) -> El<'a> {
 
     // Action row.
     let mut actions = Row::new().spacing(6).align_y(Alignment::Center);
+    actions = actions.push(btn_icon(c, "folder", Some("All repositories"), Some(lmsg(LocalMsg::ShowHome)), ButtonKind::Ghost));
     actions = actions.push(btn_icon(c, "download", Some("Fetch"), gate(LocalMsg::Fetch), ButtonKind::Secondary));
     actions = actions.push(btn_icon(c, "chevron-down", Some("Pull"), gate(LocalMsg::Pull), ButtonKind::Secondary));
     actions = actions.push(btn_icon(c, "upload", Some("Push"), gate(LocalMsg::Push), ButtonKind::Primary));

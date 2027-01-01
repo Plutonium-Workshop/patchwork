@@ -14,7 +14,6 @@ use crate::ui::common::*;
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::util::{format_bytes, format_number, format_timestamp, parse_iso, relative_time_now};
 use iced::widget::image::Handle;
-use iced::widget::text;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, image, row, Column, Row};
 use iced::{Alignment, Color, ContentFit, Font, Length};

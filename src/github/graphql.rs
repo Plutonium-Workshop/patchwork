@@ -420,3 +420,46 @@ impl GitHub {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graphql_camel_case_fields_deserialize() {
+        let calendar: ContributionCalendar = serde_json::from_value(json!({
+            "totalContributions": 414,
+            "weeks": [{
+                "contributionDays": [{
+                    "date": "2026-01-04",
+                    "contributionCount": 3,
+                    "color": "#40c463",
+                    "weekday": 0
+                }]
+            }]
+        }))
+        .unwrap();
+        assert_eq!(calendar.total_contributions, 414);
+        assert_eq!(calendar.weeks.len(), 1);
+        assert_eq!(calendar.weeks[0].contribution_days.len(), 1);
+        let day = &calendar.weeks[0].contribution_days[0];
+        assert_eq!(day.contribution_count, 3);
+        assert_eq!(day.date, "2026-01-04");
+        assert_eq!(day.color, "#40c463");
+
+        let pinned: PinnedRepo = serde_json::from_value(json!({
+            "nameWithOwner": "Plutonium-Workshop/patchwork",
+            "description": "GitHub client",
+            "stargazerCount": 12,
+            "url": "https://github.com/Plutonium-Workshop/patchwork",
+            "isPrivate": false,
+            "primaryLanguage": { "name": "Rust", "color": "#dea584" }
+        }))
+        .unwrap();
+        assert_eq!(pinned.name_with_owner, "Plutonium-Workshop/patchwork");
+        assert_eq!(pinned.stargazer_count, 12);
+        assert!(!pinned.is_private);
+        assert_eq!(pinned.primary_language.as_ref().unwrap().name, "Rust");
+        assert_eq!(pinned.primary_language.as_ref().unwrap().color.as_deref(), Some("#dea584"));
+    }
+}

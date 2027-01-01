@@ -460,6 +460,17 @@ impl Db {
             .map_err(|e| format!("Could not update local repositories: {e}"))
     }
 
+    /// Adds a repository found in the clone folder without changing the last-opened order.
+    pub fn local_register(&self, path: &str, name: &str) -> Result<(), String> {
+        self.lock()
+            .execute(
+                "INSERT OR IGNORE INTO local_repos (path, name, last_opened) VALUES (?1, ?2, 0)",
+                params![path, name],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("Could not register local repositories: {e}"))
+    }
+
     pub fn local_list(&self) -> Vec<LocalRepoRow> {
         let conn = self.lock();
         let mut stmt = match conn.prepare("SELECT path, name, last_opened, pinned FROM local_repos ORDER BY pinned DESC, last_opened DESC") {
@@ -636,6 +647,24 @@ mod tests {
         .unwrap();
         assert_eq!(db.recent_list(10)[0].full_name, "a/one");
         assert_eq!(db.recent_list(10).len(), 3);
+    }
+
+    #[test]
+    fn local_register_keeps_order_and_ignores_duplicates() {
+        let db = Db::open_in_memory().unwrap();
+        db.local_touch("C:/src/old", "old").unwrap();
+        db.local_register("C:/src/new", "new").unwrap();
+        db.local_register("C:/src/new", "new").unwrap();
+        let list = db.local_list();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].path, "C:/src/old");
+        let new = list.iter().find(|row| row.path == "C:/src/new").unwrap();
+        assert_eq!(new.last_opened, 0);
+        // Registering a known path does not reset its last-opened time.
+        let before = list.iter().find(|row| row.path == "C:/src/old").unwrap().last_opened;
+        db.local_register("C:/src/old", "old").unwrap();
+        let after = db.local_list().into_iter().find(|row| row.path == "C:/src/old").unwrap().last_opened;
+        assert_eq!(before, after);
     }
 
     #[test]

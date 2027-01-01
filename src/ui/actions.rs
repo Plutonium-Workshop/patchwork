@@ -7,7 +7,7 @@ use crate::state::{ActionsMsg, Load, RunDetailState};
 use crate::theme::Colors;
 use crate::ui::common::*;
 use crate::ui::style::{self, BadgeKind, ButtonKind};
-use iced::widget::{button, container, scrollable, text, Column, Row};
+use iced::widget::{button, container, scrollable, Column, Row};
 use iced::{Alignment, Length};
 
 const STATUS_FILTERS: [&str; 7] = ["all", "queued", "in_progress", "completed", "success", "failure", "cancelled"];

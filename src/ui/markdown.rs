@@ -6,18 +6,21 @@
 //!   `inline code`, `[links](url)`, bare URLs, `<https://autolinks>` with clickable spans.
 //! - Fenced code blocks (with language label and a Copy button), ordered, unordered and
 //!   task lists with indentation, blockquotes, tables.
-//! - Images and linked images rendered as link cards (Patchwork does not download README images).
+//! - Images and linked images are downloaded and shown inline; SVG badges render as vector
+//!   images. A failed download shows the alt text and an Open image link, never a placeholder
+//!   such as "[image: name]".
 //! - Common HTML: `<br>`, `<img>`, `<a href>`, `<summary>`/`<details>`, other tags are stripped.
 //! - Relative links resolve against an optional base URL (`markdown_view_with_base`).
 
+use crate::md_images::{self, Lookup};
 use crate::message::Message;
 use crate::state::CommandId;
 use crate::theme::Colors;
-use crate::ui::common::{btn_sm, card_pad, hfill, icons, El, MONO};
+use crate::ui::common::{btn_sm, card_pad, hfill, icons, text, El, MONO};
 use crate::ui::style::ButtonKind;
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{container, rich_text, text, Column, Row};
+use iced::widget::{button, container, mouse_area, rich_text, Column, Row};
 use iced::{Alignment, Background, Border, Color, Font, Length, Padding};
 
 const BOLD: Font = Font { weight: Weight::Bold, ..Font::DEFAULT };
@@ -76,8 +79,6 @@ pub fn markdown_view_with_base<'a>(c: &Colors, source: &str, base: Option<&str>)
         if is_atx_heading(t) {
             let level = t.chars().take_while(|ch| *ch == '#').count().min(6);
             let title = t[level..].trim().trim_end_matches('#').trim();
-            let mut spans = Vec::new();
-            push_inline(&mut spans, c, title, base, InlineStyle { bold: true, ..InlineStyle::default() });
             let size = match level {
                 1 => 24.0,
                 2 => 20.0,
@@ -86,7 +87,14 @@ pub fn markdown_view_with_base<'a>(c: &Colors, source: &str, base: Option<&str>)
                 5 => 13.5,
                 _ => 12.5,
             };
-            let heading: El<'a> = rich_line(spans, size, if level <= 2 { BOLD } else { SEMIBOLD });
+            let heading: El<'a> = inline_block(
+                c,
+                title,
+                base,
+                size,
+                if level <= 2 { BOLD } else { SEMIBOLD },
+                InlineStyle { bold: true, ..InlineStyle::default() },
+            );
             col = col.push(match level {
                 1 => container(heading).padding(Padding { top: 6.0, ..Padding::ZERO }).into(),
                 2 => container(heading).padding(Padding { top: 4.0, ..Padding::ZERO }).into(),
@@ -113,10 +121,8 @@ pub fn markdown_view_with_base<'a>(c: &Colors, source: &str, base: Option<&str>)
                     break;
                 }
             }
-            let mut spans = Vec::new();
-            push_inline(&mut spans, c, &parts.join("\n"), base, InlineStyle::default());
             let cc = *c;
-            let body: El<'a> = rich_line(spans, 13.0, Font::DEFAULT);
+            let body: El<'a> = inline_block(c, &parts.join("\n"), base, 13.0, Font::DEFAULT, InlineStyle::default());
             let quote = container(Column::new().spacing(4).push(body))
                 .padding([8, 12])
                 .width(Length::Fill)
@@ -131,7 +137,7 @@ pub fn markdown_view_with_base<'a>(c: &Colors, source: &str, base: Option<&str>)
         // Image or linked image as its own line.
         if t.starts_with("![") || t.starts_with("[![") {
             if let Some((alt, img, link)) = parse_image_block(t) {
-                col = col.push(md_image_card(c, &alt, &img, link.as_deref(), base));
+                col = col.push(md_image_block(c, &alt, &img, link.as_deref(), base));
                 i += 1;
                 continue;
             }
@@ -177,9 +183,7 @@ pub fn markdown_view_with_base<'a>(c: &Colors, source: &str, base: Option<&str>)
                 if !extra.is_empty() {
                     item.text = format!("{} {}", item.text.trim(), extra.join(" "));
                 }
-                let mut spans = Vec::new();
-                push_inline(&mut spans, c, item.text.trim(), base, InlineStyle::default());
-                let body: El<'a> = rich_line(spans, 13.0, Font::DEFAULT);
+                let body: El<'a> = inline_block(c, item.text.trim(), base, 13.0, Font::DEFAULT, InlineStyle::default());
                 let marker: El<'a> = match item.marker {
                     ListMarker::Bullet => text(match depth {
                         0 => "•".to_string(),
@@ -226,9 +230,7 @@ pub fn markdown_view_with_base<'a>(c: &Colors, source: &str, base: Option<&str>)
                 break;
             }
         }
-        let mut spans = Vec::new();
-        push_inline(&mut spans, c, &combined, base, InlineStyle::default());
-        col = col.push(rich_line(spans, 13.5, Font::DEFAULT));
+        col = col.push(inline_block(c, &combined, base, 13.5, Font::DEFAULT, InlineStyle::default()));
     }
     col.into()
 }
@@ -380,11 +382,17 @@ fn convert_html_anchors(line: &str) -> String {
         let tag = &rest[start..start + open_end + 1];
         let href = html_attr(tag, "href").unwrap_or_default();
         let inner = strip_tags(&rest[start + open_end + 1..close]);
+        let compact = inner.trim();
         out.push_str(&rest[..start]);
         if href.is_empty() {
-            out.push_str(&inner);
+            out.push_str(compact);
+        } else if let Some((alt, img, _)) = parse_image_block(compact) {
+            // `<a href="…"><img src="…" alt="…"></a>` becomes one linked-image markdown
+            // line so the badge renders clickable instead of splitting into stray text.
+            out.push_str(&format!("[![{}]({})]({})", alt, img, href));
         } else {
-            out.push_str(&format!("[{}]({})", inner, href));
+            let label = compact.replace('\n', " ");
+            out.push_str(&format!("[{}]({})", label, href));
         }
         rest = &rest[close + 4..];
     }
@@ -442,6 +450,38 @@ fn resolve_url(base: Option<&str>, url: &str) -> String {
     }
     let base_dir = if base.ends_with('/') { base.to_string() } else { format!("{base}/") };
     format!("{base_dir}{}", url.trim_start_matches("./"))
+}
+
+/// Resolves an image URL and turns GitHub `blob` links into raw file links.
+fn resolve_image_url(base: Option<&str>, url: &str) -> String {
+    github_blob_to_raw(&resolve_url(base, url))
+}
+
+fn github_blob_to_raw(url: &str) -> String {
+    let Some(rest) = url.strip_prefix("https://github.com/") else {
+        return url.to_string();
+    };
+    let (path_part, suffix) = match rest.find(['?', '#']) {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, ""),
+    };
+    let segments: Vec<&str> = path_part.split('/').collect();
+    if segments.len() >= 5 && segments[2] == "blob" {
+        let mut out = format!(
+            "https://raw.githubusercontent.com/{}/{}/{}/{}",
+            segments[0],
+            segments[1],
+            segments[3],
+            segments[4..].join("/")
+        );
+        if let Some(query_start) = suffix.find('?') {
+            let query = &suffix[query_start..];
+            let query = query.split('#').next().unwrap_or("");
+            out.push_str(query);
+        }
+        return out;
+    }
+    url.to_string()
 }
 
 // ---------- Inline parsing ----------
@@ -532,13 +572,13 @@ fn push_inline<'a>(out: &mut Vec<Span<'a, Message, Font>>, c: &Colors, text: &st
                 let resolved = resolve_url(base, &url);
                 let label_text = if is_img {
                     let clean = strip_tags(&strip_inline_markup(&label));
-                    if clean.trim().is_empty() { format!("[image] {resolved}") } else { format!("[image: {}]", clean.trim()) }
+                    if clean.trim().is_empty() { "image".to_string() } else { clean.trim().to_string() }
                 } else if let Some(rest) = label.strip_prefix("![") {
-                    // Linked badge: [![alt](img)](link) → clickable "[image: alt]" label.
+                    // Linked badge: [![alt](img)](link) → clickable alt text inside a paragraph.
                     match parse_link(&format!("[{rest}")) {
                         Some((alt, _img, used)) if 1 + used == label.len() => {
                             let clean = strip_tags(&strip_inline_markup(&alt));
-                            if clean.trim().is_empty() { format!("[image] {resolved}") } else { format!("[image: {}]", clean.trim()) }
+                            if clean.trim().is_empty() { "image".to_string() } else { clean.trim().to_string() }
                         }
                         _ => strip_inline_markup(&label),
                     }
@@ -698,11 +738,6 @@ fn parse_image_block(line: &str) -> Option<(String, String, Option<String>)> {
 
 // ---------- Block widgets ----------
 
-fn rich_line<'a>(spans: Vec<Span<'a, Message, Font>>, size: f32, font: Font) -> El<'a> {
-    let rich: iced::widget::text::Rich<'a, Message> = rich_text(spans);
-    rich.size(size).font(font).width(Length::Fill).wrapping(Wrapping::Word).into()
-}
-
 fn md_code_block<'a>(c: &Colors, lang: &str, code: &str) -> El<'a> {
     let cc = *c;
     let label = if lang.trim().is_empty() { "code".to_string() } else { lang.trim().to_string() };
@@ -733,27 +768,208 @@ fn md_code_block<'a>(c: &Colors, lang: &str, code: &str) -> El<'a> {
         .into()
 }
 
-fn md_image_card<'a>(c: &Colors, alt: &str, img: &str, link: Option<&str>, base: Option<&str>) -> El<'a> {
-    let resolved_img = resolve_url(base, img);
+fn image_title(alt: &str) -> String {
+    let clean = strip_tags(&strip_inline_markup(alt));
+    if clean.trim().is_empty() { "Image".to_string() } else { clean.trim().to_string() }
+}
+
+// ---------- Inline and downloaded images ----------
+
+/// Parses a standalone image `![alt](img)` or a linked image `[![alt](img)](link)` at the start
+/// of `s`. Returns `(consumed, alt, image_url, link_url)`.
+fn parse_inline_image_at(s: &str) -> Option<(usize, String, String, Option<String>)> {
+    if let Some(rest) = s.strip_prefix("!") {
+        let (alt, img, consumed) = parse_link(rest)?;
+        if img.is_empty() {
+            return None;
+        }
+        return Some((1 + consumed, alt, img, None));
+    }
+    if s.starts_with("[![") {
+        let (label, link, consumed) = parse_link(s)?;
+        if label.starts_with("![") {
+            let (alt, img, inner_consumed) = parse_link(&label[1..])?;
+            if 1 + inner_consumed == label.len() && !img.is_empty() && !link.is_empty() {
+                return Some((consumed, alt, img, Some(link)));
+            }
+        }
+    }
+    None
+}
+
+/// Finds the next parseable image after byte offset `from`.
+fn next_inline_image(text: &str, from: usize) -> Option<(usize, usize, String, String, Option<String>)> {
+    let mut pos = from;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let rel = rest.char_indices().find_map(|(offset, _)| {
+            let at = &rest[offset..];
+            if at.starts_with("[![") || at.starts_with("![") {
+                Some(offset)
+            } else {
+                None
+            }
+        })?;
+        let abs = pos + rel;
+        if let Some((consumed, alt, img, link)) = parse_inline_image_at(&text[abs..]) {
+            return Some((abs, consumed, alt, img, link));
+        }
+        pos = abs + 1;
+    }
+    None
+}
+
+fn image_chip<'a>(c: &Colors, title: &str, detail: &str, target: Option<String>) -> El<'a> {
+    let cc = *c;
+    let mut row = Row::new()
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .push(icons::icon("eye", 14.0, c.text_muted))
+        .push(text(title.to_string()).size(12.5).color(c.text_secondary).font(SEMIBOLD));
+    if !detail.is_empty() {
+        row = row.push(text(detail.to_string()).size(11.5).color(c.text_muted));
+    }
+    if let Some(url) = target {
+        row = row.push(
+            button(text("Open image").size(12).color(c.accent))
+                .padding(0)
+                .style(move |t, s| crate::ui::style::button_style(&cc, ButtonKind::Link)(t, s))
+                .on_press(Message::OpenUrl(url)),
+        );
+    }
+    container(row)
+        .padding([2, 6])
+        .style(move |_t| container::Style {
+            background: Some(Background::Color(cc.elevated)),
+            border: Border { color: cc.border, width: 1.0, radius: 5.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn inline_image_el<'a>(c: &Colors, alt: &str, img: &str, link: Option<&str>, base: Option<&str>) -> El<'a> {
+    let resolved_img = resolve_image_url(base, img);
     let target = match link {
         Some(l) => resolve_url(base, l),
         None => resolved_img.clone(),
     };
-    let title = if alt.trim().is_empty() { "Image".to_string() } else { strip_inline_markup(alt.trim()) };
-    let row = Row::new()
-        .spacing(10)
-        .align_y(Alignment::Center)
-        .push(icons::icon("eye", 16.0, c.accent))
-        .push(
-            Column::new()
-                .spacing(2)
-                .width(Length::Fill)
-                .push(text(title).size(13.0).color(c.text).font(SEMIBOLD))
-                .push(text(resolved_img).size(11.5).color(c.text_muted).font(MONO)),
-        )
-        .push(btn_sm(c, "Open image", Some(Message::OpenUrl(target)), ButtonKind::Secondary));
-    card_pad(c, row)
+    let title = image_title(alt);
+    match md_images::request(&resolved_img) {
+        Lookup::Ready(image) => {
+            let widget: El<'a> = image.widget(520.0, 40.0);
+            if target.is_empty() {
+                widget
+            } else {
+                mouse_area(widget).on_press(Message::OpenUrl(target)).into()
+            }
+        }
+        Lookup::Loading => image_chip(c, &title, "loading…", None),
+        Lookup::Failed(error) => image_chip(
+            c,
+            &title,
+            &format!("could not load ({error})"),
+            if target.is_empty() { None } else { Some(target) },
+        ),
+    }
 }
+
+fn md_image_block<'a>(c: &Colors, alt: &str, img: &str, link: Option<&str>, base: Option<&str>) -> El<'a> {
+    let resolved_img = resolve_image_url(base, img);
+    let target = match link {
+        Some(l) => resolve_url(base, l),
+        None => resolved_img.clone(),
+    };
+    let title = image_title(alt);
+    match md_images::request(&resolved_img) {
+        Lookup::Ready(image) => {
+            let widget: El<'a> = image.widget(560.0, 380.0);
+            if target.is_empty() {
+                widget
+            } else {
+                mouse_area(widget).on_press(Message::OpenUrl(target)).into()
+            }
+        }
+        Lookup::Loading => {
+            let row = Row::new()
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .push(icons::icon("eye", 16.0, c.accent))
+                .push(
+                    Column::new()
+                        .spacing(2)
+                        .width(Length::Fill)
+                        .push(text(title).size(13.0).color(c.text).font(SEMIBOLD))
+                        .push(text("Loading image…").size(11.5).color(c.text_muted)),
+                )
+                .push(text(resolved_img).size(11.0).color(c.text_muted).font(MONO));
+            card_pad(c, row)
+        }
+        Lookup::Failed(error) => {
+            let row = Row::new()
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .push(icons::icon("eye", 16.0, c.accent))
+                .push(
+                    Column::new()
+                        .spacing(2)
+                        .width(Length::Fill)
+                        .push(text(title).size(13.0).color(c.text).font(SEMIBOLD))
+                        .push(text(format!("Image could not be loaded ({error}).")).size(11.5).color(c.text_secondary))
+                        .push(text(resolved_img).size(11.0).color(c.text_muted).font(MONO)),
+                )
+                .push(btn_sm(c, "Open image", Some(Message::OpenUrl(target)), ButtonKind::Secondary));
+            card_pad(c, row)
+        }
+    }
+}
+
+fn rich_segment<'a>(c: &Colors, text: &str, base: Option<&str>, size: f32, font: Font, st: InlineStyle) -> El<'a> {
+    let mut spans = Vec::new();
+    push_inline(&mut spans, c, text, base, st);
+    let rich: iced::widget::text::Rich<'a, Message> = rich_text(spans);
+    rich.size(size).font(font).wrapping(Wrapping::Word).into()
+}
+
+/// Renders text with inline images (badges) in a wrapping row when images are present.
+fn inline_with_images<'a>(
+    c: &Colors,
+    text: &str,
+    base: Option<&str>,
+    size: f32,
+    font: Font,
+    st: InlineStyle,
+) -> Option<El<'a>> {
+    let mut row = Row::new().spacing(6).align_y(Alignment::Center);
+    let mut parts = 0usize;
+    let mut pos = 0usize;
+    while let Some((abs, consumed, alt, img, link)) = next_inline_image(text, pos) {
+        let before = text[pos..abs].trim();
+        if !before.is_empty() {
+            row = row.push(rich_segment(c, before, base, size, font, st));
+            parts += 1;
+        }
+        row = row.push(inline_image_el(c, &alt, &img, link.as_deref(), base));
+        parts += 1;
+        pos = abs + consumed;
+    }
+    if parts == 0 {
+        return None;
+    }
+    let tail = text[pos..].trim();
+    if !tail.is_empty() {
+        row = row.push(rich_segment(c, tail, base, size, font, st));
+    }
+    Some(row.width(Length::Fill).wrap().into())
+}
+
+/// Chooses inline images when present, otherwise the normal rich text line.
+fn inline_block<'a>(c: &Colors, text: &str, base: Option<&str>, size: f32, font: Font, st: InlineStyle) -> El<'a> {
+    if let Some(el) = inline_with_images(c, text, base, size, font, st) {
+        return el;
+    }
+    rich_segment(c, text, base, size, font, st)
+}
+
 
 fn is_table_separator(line: &str) -> bool {
     let t = line.trim();
@@ -779,9 +995,8 @@ fn md_table<'a>(c: &Colors, base: Option<&str>, header: Vec<String>, rows: Vec<V
     let mut head = Row::new().width(Length::Fill);
     for ci in 0..cols {
         let cell = header.get(ci).cloned().unwrap_or_default();
-        let mut spans = Vec::new();
-        push_inline(&mut spans, c, &cell, base, InlineStyle { bold: true, ..InlineStyle::default() });
-        head = head.push(container(rich_line(spans, 12.5, SEMIBOLD)).width(Length::Fill).padding([7, 9]));
+        let content = inline_block(c, &cell, base, 12.5, SEMIBOLD, InlineStyle { bold: true, ..InlineStyle::default() });
+        head = head.push(container(content).width(Length::Fill).padding([7, 9]));
     }
     grid = grid.push(
         container(head)
@@ -796,9 +1011,8 @@ fn md_table<'a>(c: &Colors, base: Option<&str>, header: Vec<String>, rows: Vec<V
         let mut row_w = Row::new().width(Length::Fill).align_y(Alignment::Start);
         for ci in 0..cols {
             let cell = row_data.get(ci).cloned().unwrap_or_default();
-            let mut spans = Vec::new();
-            push_inline(&mut spans, c, &cell, base, InlineStyle::default());
-            row_w = row_w.push(container(rich_line(spans, 12.5, Font::DEFAULT)).width(Length::Fill).padding([6, 9]));
+            let content = inline_block(c, &cell, base, 12.5, Font::DEFAULT, InlineStyle::default());
+            row_w = row_w.push(container(content).width(Length::Fill).padding([6, 9]));
         }
         grid = grid.push(
             container(row_w).width(Length::Fill).style(move |_t| container::Style {
@@ -917,6 +1131,19 @@ mod tests {
         assert_eq!(resolve_url(base, "#install"), "https://github.com/acme/app/blob/main#install");
         assert_eq!(resolve_url(base, "https://example.com/x?y=1"), "https://example.com/x?y=1");
         assert_eq!(resolve_url(None, "docs/guide.md"), "docs/guide.md");
+        // Images in a repository README load from raw content, not the GitHub HTML page.
+        assert_eq!(
+            resolve_image_url(base, "docs/logo.png"),
+            "https://raw.githubusercontent.com/acme/app/main/docs/logo.png"
+        );
+        assert_eq!(
+            resolve_image_url(base, "https://github.com/acme/app/blob/main/img/badge.svg?raw=1"),
+            "https://raw.githubusercontent.com/acme/app/main/img/badge.svg?raw=1"
+        );
+        assert_eq!(
+            resolve_image_url(None, "https://img.example/b.svg"),
+            "https://img.example/b.svg"
+        );
     }
 
     #[test]
@@ -968,7 +1195,17 @@ mod tests {
         assert!(!is_atx_heading("#hashtag"));
         assert!(!is_atx_heading("####### too many"));
         let c = Colors::build(&crate::config::Settings::default(), true);
-        // Two badges on one line: each linked image becomes a clickable "[image: alt]" span.
+        // Two badges on one line: inline parsing picks them up as image elements, and the
+        // fallback span parser never emits an "[image: …]" placeholder.
+        let (consumed, alt, img, link) = parse_inline_image_at("[![CI](https://img.example/b.svg)](https://ci.example)").unwrap();
+        assert_eq!(consumed, "[![CI](https://img.example/b.svg)](https://ci.example)".len());
+        assert_eq!((alt.as_str(), img.as_str(), link.as_deref()), ("CI", "https://img.example/b.svg", Some("https://ci.example")));
+        let (text, consumed, alt, img, link) = next_inline_image("see [![CI](https://img.example/b.svg)](https://ci.example) now", 0).unwrap();
+        assert_eq!(text, 4);
+        assert_eq!(alt, "CI");
+        assert_eq!(img, "https://img.example/b.svg");
+        assert_eq!(link.as_deref(), Some("https://ci.example"));
+        assert_eq!(&"see [![CI](https://img.example/b.svg)](https://ci.example) now"[4..4 + consumed], "[![CI](https://img.example/b.svg)](https://ci.example)");
         let mut spans = Vec::new();
         push_inline(
             &mut spans,
@@ -977,11 +1214,30 @@ mod tests {
             None,
             InlineStyle::default(),
         );
-        assert!(spans.iter().any(|s| s.text.as_ref() == "[image: CI]" && matches!(s.link, Some(Message::OpenUrl(ref u)) if u == "https://ci.example")));
-        assert!(spans.iter().any(|s| s.text.as_ref().contains("[image: shot]")));
-        assert!(!spans.iter().any(|s| s.text.as_ref().contains("![CI]")));
+        assert!(spans.iter().any(|s| s.text.as_ref() == "CI" && matches!(s.link, Some(Message::OpenUrl(ref u)) if u == "https://ci.example")));
+        assert!(spans.iter().any(|s| s.text.as_ref() == "shot" && matches!(s.link, Some(Message::OpenUrl(ref u)) if u == "a.png")));
+        assert!(!spans.iter().any(|s| s.text.as_ref().contains("[image")));
         // Single linked image still parses as an image block.
         let (alt, img, link) = parse_image_block("[![alt](img.svg)](https://ci.example)").unwrap();
         assert_eq!((alt.as_str(), img.as_str(), link.as_deref()), ("alt", "img.svg", Some("https://ci.example")));
+        // Inline images are detected even when text surrounds them.
+        assert!(next_inline_image("plain text only", 0).is_none());
+        assert!(next_inline_image("before ![alt](https://x.test/a.png) after", 0).is_some());
+    }
+
+    #[test]
+    fn html_linked_badges_convert_to_linked_markdown() {
+        let html = "<a href=\"https://ci.example/run\"><img src=\"https://img.example/b.svg\" alt=\"CI\"></a>";
+        let converted = preprocess(html);
+        assert_eq!(
+            converted.trim(),
+            "[![CI](https://img.example/b.svg)](https://ci.example/run)"
+        );
+        // The common centered-badge paragraph pattern also stays on one line.
+        let centered = "<p align=\"center\"><a href=\"https://ci.example\"><img src=\"https://img.example/b.svg\" alt=\"build\"></a></p>";
+        let converted = preprocess(centered);
+        let lines: Vec<&str> = converted.lines().filter(|line| !line.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0], "<p align=\"center\">[![build](https://img.example/b.svg)](https://ci.example)</p>");
     }
 }

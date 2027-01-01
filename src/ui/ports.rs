@@ -8,7 +8,7 @@ use crate::state::{CommandId, PortsMsg};
 use crate::theme::Colors;
 use crate::ui::common::*;
 use crate::ui::style::{self, BadgeKind, ButtonKind};
-use iced::widget::{container, row, stack, text, Column, Row, Space};
+use iced::widget::{container, row, stack, Column, Row, Space};
 use iced::{Alignment, Color, Length};
 
 /// Ports and tunnels screen.

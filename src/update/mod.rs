@@ -35,6 +35,7 @@ impl App {
 
     pub(crate) fn handle_tick(&mut self, now: Instant) -> Task<Message> {
         self.tick_count = self.tick_count.wrapping_add(1);
+        let _ = windows::apply_window_icon();
         let mut tasks: Vec<Task<Message>> = Vec::new();
 
         // Expire toasts.

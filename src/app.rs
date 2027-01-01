@@ -141,9 +141,25 @@ impl App {
             Route::Dashboard
         };
 
-        // Local repositories
+        // Local repositories: detect Git repositories in the clone folder and restore the last
+        // opened repository. An empty or missing saved path opens the Local list page.
+        crate::update::local::register_clone_folder(&db, &settings.clone_dir);
         let repo_list = db.local_list();
-        let last_local = repo_list.first().map(|r| LocalRepo { path: PathBuf::from(&r.path), name: r.name.clone() });
+        let last_local = match db.get_setting("last_local_repo") {
+            Some(saved) if !saved.trim().is_empty() => {
+                let path = PathBuf::from(&saved);
+                if path.is_dir() {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "repository".to_string());
+                    Some(LocalRepo { path, name })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
 
         // Workspaces
         let workspaces = db.workspaces();
@@ -465,7 +481,10 @@ impl App {
                 self.update_social(SocialMsg::LoadProfile(l))
             }
             Route::Activity => self.update_activity(ActivityMsg::Refresh),
-            Route::Local => self.update_local(LocalMsg::Refresh),
+            Route::Local => {
+                self.sync_detected_repos();
+                self.update_local(LocalMsg::Refresh)
+            }
             Route::History => self.update_history(HistoryMsg::Load),
             Route::Compare => self.update_compare(CompareMsg::Load),
             Route::Workspace => self.update_workspace(WorkspaceMsg::RefreshStatuses),
@@ -779,6 +798,7 @@ impl App {
         let mut subscriptions = vec![
             iced::time::every(Duration::from_millis(200)).map(Message::Tick),
             Subscription::run(terminal_stream),
+            Subscription::run(markdown_image_stream),
             iced::event::listen_with(|event, _status, _window| match event {
                 iced::Event::Keyboard(k) => Some(Message::Keyboard(k)),
                 _ => None,
@@ -808,6 +828,7 @@ impl App {
             Message::WindowEvent(id, event) => self.handle_window_event(id, event),
             Message::WindowId(id) => {
                 self.window_id = id;
+                let _ = windows::apply_window_icon();
                 Task::none()
             }
             Message::WindowDrag => match self.window_id {
@@ -826,7 +847,13 @@ impl App {
                 Some(id) => window::close(id),
                 None => Task::none(),
             },
-            Message::Nav(route) => self.navigate(route),
+            Message::Nav(route) => {
+                if route == Route::Local && self.route == Route::Local && self.local.current.is_some() {
+                    self.update_local(LocalMsg::ShowHome)
+                } else {
+                    self.navigate(route)
+                }
+            }
             Message::NavBack => self.go_back(),
             Message::OpenUrl(url) => {
                 if let Err(e) = crate::util::open_url(&url) {
@@ -885,6 +912,7 @@ impl App {
                 self.avatars.insert(url, Load::from_result(result.map(iced::widget::image::Handle::from_bytes)));
                 Task::none()
             }
+            Message::MarkdownImageLoaded(_url) => Task::none(),
             Message::InboxCheck => self.check_inbox(),
         }
     }
@@ -895,6 +923,18 @@ fn terminal_stream() -> impl futures::Stream<Item = Message> {
         loop {
             match rx.recv().await {
                 Ok(ev) => return Some((Message::TermEvent(ev), rx)),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+}
+
+fn markdown_image_stream() -> impl futures::Stream<Item = Message> {
+    futures::stream::unfold(crate::md_images::events(), |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(url) => return Some((Message::MarkdownImageLoaded(url), rx)),
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return None,
             }

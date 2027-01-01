@@ -7,7 +7,7 @@ use crate::state::*;
 use crate::theme::Colors;
 use crate::ui::common::*;
 use crate::ui::style::{self, BadgeKind, ButtonKind};
-use iced::widget::{button, container, text, Column, Row};
+use iced::widget::{button, container, Column, Row};
 use iced::{Alignment, Length};
 
 const FONT_SEMIBOLD: iced::Font = iced::Font { weight: iced::font::Weight::Semibold, ..iced::Font::DEFAULT };

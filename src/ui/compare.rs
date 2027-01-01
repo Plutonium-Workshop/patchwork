@@ -5,10 +5,10 @@ use crate::git::{CommitNode, DiffLineKind, FileDiff};
 use crate::message::Message;
 use crate::state::{CommandId, CompareMsg, Load, Route};
 use crate::theme::Colors;
-use crate::ui::common::{self as ui, El};
+use crate::ui::common::{self as ui, text, El};
 use crate::ui::history::{diff_card, file_row};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
-use iced::widget::{button, container, text, Column, Row};
+use iced::widget::{button, container, Column, Row};
 use iced::{Alignment, Background, Color, Length};
 
 fn short(sha: &str) -> String {

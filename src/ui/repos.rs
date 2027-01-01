@@ -7,7 +7,6 @@ use crate::state::{CommandId, Load, RepoSort, ReposMsg, RepoTab};
 use crate::ui::common::*;
 use crate::ui::style::{BadgeKind, ButtonKind};
 use crate::util::{format_number, parse_iso, relative_time_now};
-use iced::widget::text;
 use iced::widget::text::Wrapping;
 use iced::widget::{container, row, Column, Row};
 use iced::{Alignment, Length};

@@ -5,10 +5,10 @@ use crate::github::types::{ContributionCalendar, Gist, PinnedRepo, Repo, Team, U
 use crate::message::Message;
 use crate::state::{ProfileData, ProfileTab, Route, SocialMsg};
 use crate::theme::Colors;
-use crate::ui::common::{self, El};
+use crate::ui::common::{self, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::util;
-use iced::widget::{button, container, text, Column, Row, Space};
+use iced::widget::{button, container, Column, Row, Space};
 use iced::{Alignment, Background, Border, Color, Font, Length};
 
 const SEMI: Font = Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT };
@@ -827,49 +827,72 @@ fn profile_overview<'a>(app: &'a App, d: &ProfileData) -> El<'a> {
         }
     }
 
-    if !d.pinned.is_empty() {
-        let mut grid = Column::new().spacing(10).width(Length::Fill);
-        for chunk in d.pinned.chunks(2) {
-            let mut row = Row::new().spacing(10).align_y(Alignment::Start);
-            let single = chunk.len() == 1;
-            for p in chunk {
-                row = row.push(container(pinned_card(c, p)).width(Length::Fill));
+    match &d.pinned {
+        Ok(pinned) if !pinned.is_empty() => {
+            let mut grid = Column::new().spacing(10).width(Length::Fill);
+            for chunk in pinned.chunks(2) {
+                let mut row = Row::new().spacing(10).align_y(Alignment::Start);
+                let single = chunk.len() == 1;
+                for p in chunk {
+                    row = row.push(container(pinned_card(c, p)).width(Length::Fill));
+                }
+                if single {
+                    row = row.push(common::hfill());
+                }
+                grid = grid.push(row);
             }
-            if single {
-                row = row.push(common::hfill());
+            col = col.push(common::section(
+                c,
+                "Pinned repositories",
+                Some(common::small(c, util::format_number(pinned.len() as u64))),
+                grid.into(),
+            ));
+        }
+        Ok(_) if !d.repos.is_empty() => {
+            let mut top: Vec<&Repo> = d.repos.iter().collect();
+            top.sort_by(|a, b| b.stargazers_count.cmp(&a.stargazers_count));
+            let mut rc = Column::new().spacing(4).width(Length::Fill);
+            for r in top.into_iter().take(6) {
+                rc = rc.push(repo_line(c, r, repo_nav_message(r)));
             }
-            grid = grid.push(row);
+            col = col.push(common::section(
+                c,
+                "Popular repositories",
+                Some(common::small(c, util::format_number(d.repos.len() as u64))),
+                rc.into(),
+            ));
         }
-        col = col.push(common::section(
-            c,
-            "Pinned repositories",
-            Some(common::small(c, util::format_number(d.pinned.len() as u64))),
-            grid.into(),
-        ));
-    } else if !d.repos.is_empty() {
-        let mut top: Vec<&Repo> = d.repos.iter().collect();
-        top.sort_by(|a, b| b.stargazers_count.cmp(&a.stargazers_count));
-        let mut rc = Column::new().spacing(4).width(Length::Fill);
-        for r in top.into_iter().take(6) {
-            rc = rc.push(repo_line(c, r, repo_nav_message(r)));
+        Ok(_) => {}
+        Err(e) => {
+            col = col.push(common::section(
+                c,
+                "Pinned repositories",
+                None,
+                common::error_box(c, &format!("Pinned repositories could not be loaded: {e}"), None),
+            ));
         }
-        col = col.push(common::section(
-            c,
-            "Popular repositories",
-            Some(common::small(c, util::format_number(d.repos.len() as u64))),
-            rc.into(),
-        ));
     }
 
-    if let Some(cal) = &d.contributions {
-        col = col.push(contributions(c, cal));
-    } else if d.pinned.is_empty() && d.repos.is_empty() {
-        col = col.push(common::empty(
-            c,
-            "user",
-            "Nothing to show",
-            "This profile has no pinned repositories, public repositories or visible contribution data.",
-        ));
+    match &d.contributions {
+        Some(Ok(cal)) => col = col.push(contributions(c, cal)),
+        Some(Err(e)) => {
+            col = col.push(common::section(
+                c,
+                "Contribution activity",
+                None,
+                common::error_box(c, &format!("Contribution activity could not be loaded: {e}"), None),
+            ));
+        }
+        None => {
+            if d.pinned.as_ref().map(|p| p.is_empty()).unwrap_or(false) && d.repos.is_empty() {
+                col = col.push(common::empty(
+                    c,
+                    "user",
+                    "Nothing to show",
+                    "This profile has no pinned repositories, public repositories or visible contribution data.",
+                ));
+            }
+        }
     }
     col.into()
 }

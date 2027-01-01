@@ -6,9 +6,9 @@ use crate::app::App;
 use crate::message::Message;
 use crate::state::PaletteMsg;
 use crate::theme::Colors;
-use crate::ui::common::{self, El};
+use crate::ui::common::{self, text, El};
 use crate::ui::style;
-use iced::widget::{button, container, mouse_area, scrollable, text, text_input, Column, Row};
+use iced::widget::{button, container, mouse_area, scrollable, text_input, Column, Row};
 use iced::{Alignment, Background, Border, Color, Length, Shadow};
 
 /// Keycap plus action label used in the palette footer.

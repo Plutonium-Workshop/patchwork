@@ -10,9 +10,9 @@ use crate::message::Message;
 use crate::state::{CommandId, TerminalMsg};
 use crate::terminal::TerminalSession;
 use crate::theme::Colors;
-use crate::ui::common::{self, El};
+use crate::ui::common::{self, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
-use iced::widget::{button, container, mouse_area, text, Column, Row};
+use iced::widget::{button, container, mouse_area, Column, Row};
 use iced::{Alignment, Color, Length};
 
 /// Entry point for `Route::Terminal`.

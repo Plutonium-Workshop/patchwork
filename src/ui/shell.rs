@@ -7,13 +7,13 @@ use crate::github;
 use crate::message::Message;
 use crate::state::{PaletteMsg, Route};
 use crate::theme::Colors;
-use crate::ui::common::{self, hfill, icons, El};
+use crate::ui::common::{self, hfill, icons, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::ui::{
     actions, activity, compare, dashboard, editor, history, issues, local, login, modals, notifications, palette, ports, pulls,
     remote, repos, search, settings, social, terminal, workspace,
 };
-use iced::widget::{button, container, opaque, row, stack, text, Column, Row, Space};
+use iced::widget::{button, container, opaque, row, stack, Column, Row, Space};
 use iced::{Alignment, Color, Length, Padding};
 
 const TITLEBAR_H: f32 = 40.0;

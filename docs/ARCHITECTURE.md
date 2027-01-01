@@ -31,9 +31,10 @@ src/
 │   │                    organizations, packages, codespaces
 │   ├── graphql.rs       Pinned repos, contribution calendar, Projects v2, review threads + resolve, draft toggle
 │   └── sealed_box.rs    libsodium sealed box (crypto_box + blake2) for Actions secrets
+├── md_images.rs         On-demand Markdown image and SVG badge downloader: global URL cache, public HTTP(S) fetch (8 MB cap, 20 s timeout), raster/SVG decode, broadcast completion events
 ├── terminal.rs          ConPTY sessions (portable-pty), VT100 parser (vt100), query replies, TerminalManager
 ├── syntax.rs            syntect highlighting (fancy-regex) for viewer, diffs and editor preview
-├── windows.rs           Windows API integration: AUMID, toasts, mutex, inbox, protocol, editors, URLs, theme
+├── windows.rs           Windows API integration: AUMID (with DisplayName/IconResource), toasts, mutex, inbox, protocol, editors, URLs, theme, runtime taskbar/window icons (WM_SETICON large + small from embedded ICO)
 ├── message.rs           (see above)
 ├── update/              Update logic (the Elm "update" half)
 │   ├── mod.rs           Tick scheduler, shortcuts, palette, command dispatch, window events, run_blocking
@@ -48,7 +49,7 @@ src/
     ├── common.rs        Building blocks: page/card/section, text tokens, inputs, textarea, tabs, states,
     │                    markdown subset renderer, diff viewer, modal frame, avatar
     ├── shell.rs         Window composition: in-app header, sidebar, status bar, toasts, screen dispatch, overlays
-    ├── markdown.rs      Markdown renderer (inline spans, code blocks, tables, lists, quotes, images as cards)
+    ├── markdown.rs      Markdown renderer (inline spans, code blocks, tables, lists, quotes, downloaded images and SVG badges, link chips for failed loads)
     ├── ports.rs         Ports & tunnels screen (listeners, quick commands, cloudflared tunnels)
     ├── login.rs, dashboard.rs, repos.rs, remote.rs, issues.rs, pulls.rs, actions.rs, notifications.rs,
     ├── search.rs, social.rs, activity.rs, local.rs, history.rs, compare.rs, workspace.rs, terminal.rs,
@@ -62,6 +63,7 @@ src/
 - **Tokio** (enabled through Iced's `tokio` feature) runs async tasks created with `Task::perform`. Network calls use `reqwest` with `native-tls` (Windows SChannel).
 - **Blocking work** (Git subprocesses, file dialogs, filesystem, PTY spawn, installer launch) runs through `update::run_blocking`, which wraps `tokio::task::spawn_blocking`. UI state is never touched from worker threads; results come back as messages. `update::local::git_task` is the shared helper for "run this closure against a `Git` instance and map the result to a message".
 - **PTY output** is delivered through a global `tokio::sync::broadcast` channel (`terminal::term_events()`); an Iced subscription (`terminal_stream`) forwards `TermEvent::Output` / `Exited` into `Message::TermEvent`.
+- **Markdown images** use the same pattern: `md_images::request(url)` starts a one-time download on a dedicated Tokio runtime (public URLs only, no GitHub token), caches the decoded raster or SVG handle, and sends the URL on `md_images::events()`; the `markdown_image_stream` subscription turns that into `Message::MarkdownImageLoaded`, which redraws the view. GitHub `blob` image URLs are converted to `raw.githubusercontent.com` first.
 - **Tick scheduler**: one 200 ms `Subscription` (`Message::Tick`) drives toast expiry, periodic resizes for terminal sessions, system-theme polling, deep-link inbox polling, token expiry checks, OAuth device-flow polling, notification polling (default 60 s, minimum 30 s), auto-fetch (default 10 min, 0 disables) and workflow-run refresh while a run detail is open.
 - **Animation frames**: a 30 fps `Subscription` (`Message::AnimTick`) is added only while something is moving (`App::subscription` asks `AnimState::active`, plus the ports output reveal and toast enter). It renders the modal/palette open and close transitions (dimmed backdrop fades, panel eases a few pixels), the short route-change fade, the toast rise and the expanded output-panel fade, and prunes finished closing snapshots. When nothing moves the subscription is removed, so the app stays idle.
 
@@ -81,11 +83,12 @@ src/
 - **Rate limits**: response headers `x-ratelimit-remaining`, `x-ratelimit-limit`, `x-ratelimit-reset`, `x-ratelimit-resource` update a process-wide `RateInfo` shown in the status bar. A `401` sets `AUTH_EXPIRED`, which drives the session-expired banner. There is no automatic retry/backoff queue.
 - **Pagination**: `Page<T> { items, next_page }`; `next_page_from_link` parses the `Link` header's `rel="next"` page number. Screens keep page state and append with "Load more". GraphQL calls use the documented `after` cursors where applicable.
 - **Errors**: non-success responses map to `ApiError` with status, message and GitHub's documentation URL; `ApiError::user_message()` turns common statuses (401/403/404/422/429/5xx) and rate-limit hints into actionable text shown in error blocks and toasts.
-- **GraphQL**: `graphql.rs` posts to `POST /graphql` for pinned repositories, the contribution calendar, Projects v2 items, review threads and thread resolution, PR draft toggling (GraphQL mutation) and the GraphQL rate limit. REST data and GraphQL data are merged in `state.rs` types where needed.
+- **GraphQL**: `graphql.rs` posts to `POST /graphql` for pinned repositories, the contribution calendar, Projects v2 items, review threads and thread resolution, PR draft toggling (GraphQL mutation) and the GraphQL rate limit. REST data and GraphQL data are merged in `state.rs` types where needed. GraphQL response structs use `#[serde(rename_all = "camelCase")]` so fields such as `nameWithOwner` and `totalContributions` deserialize; profile pinned/contribution failures are stored as `Result` values and shown as error boxes instead of zeros.
 - **Sealed box**: `sealed_box::seal(public_key_b64, plaintext)` implements X25519 + XSalsa20-Poly1305 + BLAKE2b (`crypto_box`, `blake2`) so Actions secrets are encrypted with the repository public key before `PUT .../actions/secrets/{name}`. Plaintext is never logged or stored.
 
 ## 5. Local Git (`src/git.rs`)
 
+- `git::repos_in_folder(root)` returns the root itself and direct child folders that contain a `.git` entry (normal clones, worktrees and submodules), sorted by path. The app registers those paths with `db.local_register` (`INSERT OR IGNORE`, `last_opened = 0`) on startup and when the Local list loads.
 - `Git::new(root)` stores the repository root; every command runs `git -C <root> <args>` (via `PATCHWORK_GIT` or `git` from `PATH`) with a clean non-interactive environment (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`, `LC_ALL=C`). `Git::config_set` places `-C <root>` before the `config` subcommand.
 - **Parsers** (pure functions, unit-tested): porcelain v2 status (`git status --porcelain=v2 --branch -z --untracked-files=all`) handles renamed, conflicted, untracked and path-with-spaces records; NUL/record-separated `git log` output with parents/refs; unified diff into `FileDiff`/hunks; `git blame --line-porcelain`; ahead/behind counts.
 - **Operations**: status, staging, discard, commit/amend, diff variants, branches (create/switch/rename/delete/publish/merge), conflict detection and resolution, abort/continue for merge/rebase, cherry-pick/revert continue, fetch, pull strategies, push, force-with-lease, tags, stashes, remotes, identity, log/graph, compare, blame, show/file history, safe path joins for writing worktree files.
@@ -104,7 +107,7 @@ SQLite file at `%LOCALAPPDATA%\Patchwork\patchwork.db` (`util::db_path()`), open
 | `workspaces` | Workspace name, created_at, last_opened_at. |
 | `workspace_repos` | Repositories (path, name) per workspace. |
 | `workspace_settings` | Per-workspace key/value overrides (shell, editor). |
-| `local_repos` | Known local repositories: path, name, last_opened, pinned. |
+| `local_repos` | Known local repositories: path, name, last_opened, pinned. Detected repositories are inserted with `local_register` (`INSERT OR IGNORE`, `last_opened = 0`) so they stay after last-opened repositories without changing the order of known ones. |
 | `alerts` | Local alert records: account, title, body, url, created_at, read. |
 
 ## 7. Authentication flow

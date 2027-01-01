@@ -883,8 +883,16 @@ impl App {
                         let followers = gh.followers(&l2).await.unwrap_or_default();
                         let following = gh.following(&l2).await.unwrap_or_default();
                         let is_following = if gh.has_token() { gh.is_following(&l2).await.unwrap_or(false) } else { false };
-                        let contributions = if gh.has_token() { gh.contribution_calendar(&l2).await.ok() } else { None };
-                        let pinned = if gh.has_token() { gh.pinned_repos(&l2).await.unwrap_or_default() } else { Vec::new() };
+                        let contributions = if gh.has_token() {
+                            Some(gh.contribution_calendar(&l2).await.map_err(|e| e.user_message()))
+                        } else {
+                            None
+                        };
+                        let pinned = if gh.has_token() {
+                            gh.pinned_repos(&l2).await.map_err(|e| e.user_message())
+                        } else {
+                            Ok(Vec::new())
+                        };
                         // GitHub profile README lives in the special `{login}/{login}` repository.
                         let readme = match gh.readme(&l2, &l2, None).await {
                             Ok(Some(item)) => {

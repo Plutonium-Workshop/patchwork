@@ -12,8 +12,8 @@ use crate::ui::style::{self, BadgeKind, ButtonKind};
 use iced::font::Weight;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, checkbox, container, pick_list, scrollable, text, text_editor, text_input,
-    toggler, Column, Row, Space,
+    button, checkbox, container, pick_list, scrollable, text_editor, text_input, toggler, Column, Row,
+    Space,
 };
 use iced::{Alignment, Color, Element, Font, Length};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -177,6 +177,12 @@ pub fn page_fixed<'a>(c: &Colors, title: &str, subtitle: Option<&str>, actions: 
 }
 
 // ---------- Text helpers ----------
+
+/// Text widget with advanced shaping and system font fallback. This keeps CJK names,
+/// symbols such as ★ and other non-ASCII characters from rendering as empty boxes.
+pub fn text<'a>(content: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    iced::widget::text(content).shaping(iced::widget::text::Shaping::Advanced)
+}
 
 pub fn h1<'a>(c: &Colors, s: impl Into<String>) -> El<'a> {
     text(s.into()).size(22).color(c.text).font(FONT_BOLD).into()

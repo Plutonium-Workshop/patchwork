@@ -193,10 +193,171 @@ pub fn register_protocol_handler() -> Result<(), String> {
         .map_err(|e| format!("Could not register protocol command: {e}"))?;
     let command = format!("\"{exe}\" \"%1\"");
     let _ = cmd_key.set_value("", &command);
-    // Also register the AppUserModelID so toasts can be attributed to Patchwork.
-    let _ = hkcu.create_subkey(r"Software\Classes\AppUserModelId\Patchwork.Patchwork.Desktop");
+    // Also register the AppUserModelID so toasts and the taskbar use Patchwork's identity
+    // and icon. The installer copies icon.ico beside the executable.
+    if let Ok((aumid_key, _)) = hkcu.create_subkey(r"Software\Classes\AppUserModelId\Patchwork.Patchwork.Desktop") {
+        let _ = aumid_key.set_value("DisplayName", &"Patchwork");
+        let exe_path = PathBuf::from(exe.as_ref());
+        let icon_path = exe_path
+            .parent()
+            .map(|dir| dir.join("icon.ico"))
+            .filter(|path| path.exists())
+            .unwrap_or_else(|| exe_path.clone());
+        let _ = aumid_key.set_value("IconResource", &format!("{},0", icon_path.display()));
+    }
     let _ = KEY_WRITE;
     Ok(())
+}
+
+// ---------- Taskbar / window icons ----------
+
+#[cfg(windows)]
+const WM_SETICON: u32 = 0x0080;
+#[cfg(windows)]
+const ICON_SMALL: usize = 0;
+#[cfg(windows)]
+const ICON_BIG: usize = 1;
+
+/// Finds an icon entry in the embedded ICO file for the requested size.
+#[cfg(windows)]
+fn ico_entry(bytes: &'static [u8], target: u32) -> Option<(&'static [u8], u32)> {
+    if bytes.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    let mut best: Option<(u32, u32, usize, usize)> = None;
+    for index in 0..count {
+        let offset = 6 + index * 16;
+        if offset + 16 > bytes.len() {
+            break;
+        }
+        let width = if bytes[offset] == 0 { 256u32 } else { bytes[offset] as u32 };
+        let height = if bytes[offset + 1] == 0 { 256u32 } else { bytes[offset + 1] as u32 };
+        let length = u32::from_le_bytes([
+            bytes[offset + 8],
+            bytes[offset + 9],
+            bytes[offset + 10],
+            bytes[offset + 11],
+        ]) as usize;
+        let data_offset = u32::from_le_bytes([
+            bytes[offset + 12],
+            bytes[offset + 13],
+            bytes[offset + 14],
+            bytes[offset + 15],
+        ]) as usize;
+        if length == 0 || data_offset + length > bytes.len() {
+            continue;
+        }
+        let size = width.max(height);
+        let diff = size.abs_diff(target);
+        let better = match best {
+            None => true,
+            Some((best_diff, best_size, _, _)) => diff < best_diff || (diff == best_diff && size > best_size),
+        };
+        if better {
+            best = Some((diff, size, data_offset, length));
+        }
+    }
+    best.map(|(_, size, data_offset, length)| (&bytes[data_offset..data_offset + length], size))
+}
+
+#[cfg(windows)]
+struct WindowSearch {
+    pid: u32,
+    hwnd: isize,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn find_window_proc(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) -> i32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindowVisible};
+    let search = &mut *(lparam as *mut WindowSearch);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == search.pid && IsWindowVisible(hwnd) != 0 {
+        search.hwnd = hwnd as isize;
+        return 0;
+    }
+    1
+}
+
+#[cfg(windows)]
+unsafe fn load_icon_file(path: &Path, size: i32) -> windows_sys::Win32::Foundation::HANDLE {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::LoadImageW;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    LoadImageW(std::ptr::null_mut(), wide.as_ptr(), 1, size, size, 0x0010)
+}
+
+/// Sets both the small and large window icons so Windows 11 shows the Patchwork mark on the
+/// taskbar instead of the generic Windows icon. Returns true once the icon is applied.
+pub fn apply_window_icon() -> bool {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateIconFromResourceEx, EnumWindows, SendMessageW,
+        };
+        static APPLIED: AtomicBool = AtomicBool::new(false);
+        if APPLIED.load(Ordering::Relaxed) {
+            return true;
+        }
+        const ICON_BYTES: &[u8] = include_bytes!("../assets/icon.ico");
+        unsafe {
+            let mut search = WindowSearch {
+                pid: GetCurrentProcessId(),
+                hwnd: 0,
+            };
+            EnumWindows(Some(find_window_proc), &mut search as *mut WindowSearch as isize);
+            if search.hwnd == 0 {
+                return false;
+            }
+            let hwnd = search.hwnd as HWND;
+            let mut applied = false;
+            for (target, kind) in [(256u32, ICON_BIG), (32u32, ICON_SMALL)] {
+                if let Some((data, size)) = ico_entry(ICON_BYTES, target) {
+                    let hicon = CreateIconFromResourceEx(
+                        data.as_ptr(),
+                        data.len() as u32,
+                        1,
+                        0x00030000,
+                        size as i32,
+                        size as i32,
+                        0,
+                    );
+                    if !hicon.is_null() {
+                        SendMessageW(hwnd, WM_SETICON, kind, hicon as isize);
+                        applied = true;
+                    }
+                }
+            }
+            if !applied {
+                let exe = std::env::current_exe().ok();
+                let candidates = [
+                    exe.as_ref().and_then(|exe| exe.parent()).map(|dir| dir.join("icon.ico")),
+                    Some(PathBuf::from("assets").join("icon.ico")),
+                ];
+                if let Some(path) = candidates.into_iter().flatten().find(|path| path.exists()) {
+                    for (size, kind) in [(256i32, ICON_BIG), (32i32, ICON_SMALL)] {
+                        let hicon = load_icon_file(&path, size);
+                        if !hicon.is_null() {
+                            SendMessageW(hwnd, WM_SETICON, kind, hicon as isize);
+                            applied = true;
+                        }
+                    }
+                }
+            }
+            if applied {
+                APPLIED.store(true, Ordering::Relaxed);
+            }
+            applied
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
 }
 
 /// Extracts a `patchwork://` URL from process arguments.

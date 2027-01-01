@@ -9,7 +9,7 @@ use crate::state::{Load, SettingsMsg, WorkspaceMsg};
 use crate::theme::Colors;
 use crate::ui::common::*;
 use crate::ui::style::{self, BadgeKind, ButtonKind};
-use iced::widget::{container, text, Column, Row};
+use iced::widget::{container, Column, Row};
 use iced::{Alignment, Font, Length};
 
 const SEMI: Font = Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT };

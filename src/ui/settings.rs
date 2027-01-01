@@ -13,7 +13,7 @@ use crate::ui::common::{self, *};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::util;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, text, Space};
+use iced::widget::{button, container, Space};
 use iced::{Alignment, Background, Border, Color, Font, Length};
 
 const SEMI: Font = Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT };

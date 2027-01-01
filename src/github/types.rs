@@ -1279,7 +1279,7 @@ pub struct OrgSimple {
 // ---------- GraphQL ----------
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ContributionDay {
     pub date: String,
     pub contribution_count: u64,
@@ -1288,20 +1288,20 @@ pub struct ContributionDay {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ContributionWeek {
     pub contribution_days: Vec<ContributionDay>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ContributionCalendar {
     pub total_contributions: u64,
     pub weeks: Vec<ContributionWeek>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct PinnedRepo {
     pub name_with_owner: String,
     pub description: Option<String>,
@@ -1312,7 +1312,7 @@ pub struct PinnedRepo {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct LanguageName {
     pub name: String,
     pub color: Option<String>,

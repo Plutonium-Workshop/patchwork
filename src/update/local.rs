@@ -88,11 +88,39 @@ pub(crate) fn layout_graph(commits: &[CommitNode]) -> Vec<GraphRow> {
     rows
 }
 
+/// Registers every Git repository directly inside `clone_dir` without changing the
+/// last-opened order of repositories already in the database.
+pub(crate) fn register_clone_folder(db: &crate::db::Db, clone_dir: &str) {
+    for path in crate::git::repos_in_folder(&PathBuf::from(clone_dir)) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "repository".to_string());
+        let _ = db.local_register(&path.to_string_lossy(), &name);
+    }
+}
+
 impl App {
     pub(crate) fn update_local(&mut self, msg: LocalMsg) -> Task<Message> {
         match msg {
             LocalMsg::RefreshList => {
-                self.local.repo_list = self.db.local_list();
+                self.sync_detected_repos();
+                Task::none()
+            }
+            LocalMsg::ShowHome => {
+                self.sync_detected_repos();
+                self.local.current = None;
+                self.local.status = Load::Idle;
+                self.local.diff = None;
+                self.local.branches = Load::Idle;
+                self.local.stashes = Load::Idle;
+                self.local.remotes = Load::Idle;
+                self.local.tags = Load::Idle;
+                self.local.op_result = None;
+                self.local.fetch_summary = None;
+                self.local.busy = false;
+                self.local.last_loaded = None;
+                let _ = self.db.set_setting("last_local_repo", "");
                 Task::none()
             }
             LocalMsg::RepoListLoaded(list) => {
@@ -733,6 +761,12 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Adds Git repositories found in the clone folder to the Local list.
+    pub(crate) fn sync_detected_repos(&mut self) {
+        register_clone_folder(&self.db, &self.settings.clone_dir);
+        self.local.repo_list = self.db.local_list();
     }
 
     /// Refreshes the active repository: status plus branch list.

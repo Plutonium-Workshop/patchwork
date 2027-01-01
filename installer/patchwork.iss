@@ -45,7 +45,7 @@ MinVersion=10.0.17763
 OutputDir=..\dist
 OutputBaseFilename=Patchwork-Setup-{#MyAppVersion}
 SetupIconFile=..\assets\icon.ico
-UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayIcon={app}\icon.ico
 UninstallDisplayName={#MyAppName}
 Compression=lzma2
 SolidCompression=yes
@@ -70,8 +70,8 @@ Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 ; Start Menu and desktop shortcuts carry the AppUserModelID that the app sets at
 ; startup (src\windows.rs APP_USER_MODEL_ID) so taskbar pins and notifications group.
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; AppUserModelID: "{#MyAppAumid}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; AppUserModelID: "{#MyAppAumid}"
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icon.ico"; AppUserModelID: "{#MyAppAumid}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon; AppUserModelID: "{#MyAppAumid}"
 
 [Registry]
 ; patchwork:// deep links (per-user, removed on uninstall).
@@ -82,6 +82,7 @@ Root: HKCU; Subkey: "Software\Classes\{#MyAppProtocol}\DefaultIcon"; ValueType: 
 Root: HKCU; Subkey: "Software\Classes\{#MyAppProtocol}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 ; AppUserModelId registration entry (the app also registers this at runtime).
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#MyAppAumid}"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#MyAppAumid}"; ValueType: string; ValueName: "IconResource"; ValueData: "{app}\icon.ico,0"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

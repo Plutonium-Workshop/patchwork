@@ -99,6 +99,29 @@ pub fn discover(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Finds Git repositories directly inside `root` (for example `Documents\GitHub`) and the
+/// root itself when it is a repository. A folder counts when it contains a `.git` entry,
+/// which covers normal clones, worktrees and submodules.
+pub fn repos_in_folder(root: &Path) -> Vec<PathBuf> {
+    let mut repos = Vec::new();
+    if !root.is_dir() {
+        return repos;
+    }
+    if root.join(".git").exists() {
+        repos.push(root.to_path_buf());
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join(".git").exists() {
+                repos.push(path);
+            }
+        }
+    }
+    repos.sort();
+    repos
+}
+
 /// Initializes a new repository at `path` with the given default branch.
 pub fn init(path: &Path, default_branch: &str) -> Result<Git, GitError> {
     std::fs::create_dir_all(path).map_err(|e| GitError::new(format!("Could not create folder: {e}")))?;
@@ -1946,6 +1969,22 @@ mod tests {
         assert_eq!(cloned.log(10, false).unwrap().len(), 1);
         assert!(cloned.status().unwrap().is_clean());
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn repos_in_folder_detects_git_children_only() {
+        let root = std::env::temp_dir().join(format!("patchwork-scan-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("zeta").join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("alpha").join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("plain")).unwrap();
+        std::fs::write(root.join("file.txt"), "not a folder").unwrap();
+        let found = repos_in_folder(&root);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].file_name().unwrap(), "alpha");
+        assert_eq!(found[1].file_name().unwrap(), "zeta");
+        // A missing root is handled without an error.
+        assert!(repos_in_folder(&root.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

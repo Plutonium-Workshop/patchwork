@@ -81,8 +81,8 @@ Type to filter (fuzzy match, prefix matches rank higher). `Enter` runs the highl
 
 - **Refresh** reloads the feed. Tabs filter the event feed: **All**, **Pushes**, **Pull requests**, **Issues**, **Stars**.
 - **Activity feed:** your received GitHub events, with actor, summary, repository link and relative time. Click a repository to open it.
-- **Contributions:** contribution calendar from GitHub GraphQL with day intensity colours and totals.
-- **Pinned repositories:** your GraphQL pinned repos; click one to open it.
+- **Contributions:** contribution calendar from GitHub GraphQL with day intensity colours and totals. If the GraphQL request fails, an error box explains the failure instead of showing zeros.
+- **Pinned repositories:** your GraphQL pinned repos with their full `owner/name`; click one to open it. If the pinned repositories request fails, an error box is shown and the popular repositories fallback is used.
 - **Recently visited:** repositories you opened before; remove them individually.
 - **Trending:** recently created, star-rich repositories from the Search API (GitHub has no official trending API).
 - **Notifications summary:** unread count with a link to Notifications.
@@ -111,7 +111,7 @@ The header shows owner/name, visibility/archive/fork badges, description, homepa
 
 | Tab | What it does |
 |---|---|
-| Code | Branch/tag picker, breadcrumb path, **Up**, file and directory list, README preview (rich Markdown, with links resolved relative to the repository branch). **New file** asks for a path and creates an empty file through the API. **Upload** opens a file picker and commits the chosen file through the API. Opening a file shows the file overlay. |
+| Code | Branch/tag picker, breadcrumb path, **Up**, file and directory list, README preview (rich Markdown, with links resolved relative to the repository branch, and public images and SVG badges downloaded and rendered in place; failed image loads show a chip with the reason and an Open image link). **New file** asks for a path and creates an empty file through the API. **Upload** opens a file picker and commits the chosen file through the API. Opening a file shows the file overlay. |
 | Commits | Commit list (short SHA, message, author, time). **Load more** fetches older commits. Click a commit to open the commit overlay with per-file diffs. |
 | Branches | Branch list with default/protected badges. Actions: switch ref, rename, delete, and **New branch** (dialog). |
 | Tags | Tag list. **New tag**, delete, copy name, create release. |
@@ -198,7 +198,7 @@ New pull request dialog: title, body, head branch, base branch (pickers when bra
 
 - **Gists:** list with description, Public/Secret badge, starred state, files, comments and update time. Detail view shows per-file panels (language, size, **Raw** link), **Star/Unstar**, **Edit**, **Open on GitHub**, **Delete** (confirmation), comment list and comment box. **New gist** creates a gist with any number of files.
 - **Organisations:** select an organisation to load its members, teams (privacy, permission, counts) and repositories. Click a repository to open it; click a member to open their profile.
-- **Profile:** real GitHub avatar (downloaded once and cached in memory; initials are shown while it loads or if the download fails), name, login, bio, company, location, links, join date, counts. If the user has a profile README (the public `{login}/{login}` repository), it is shown on the **Overview** tab and rendered as full Markdown. **Follow**/**Unfollow** calls the API (needs `user:follow` when following other users). Tabs: Overview (pinned or popular repositories, contribution calendar), Repositories, Followers, Following. **Activity** opens your activity view.
+- **Profile:** real GitHub avatar (downloaded once and cached in memory; initials are shown while it loads or if the download fails), name, login, bio, company, location, links, join date, counts. If the user has a profile README (the public `{login}/{login}` repository), it is shown on the **Overview** tab and rendered as full Markdown. **Follow**/**Unfollow** calls the API (needs `user:follow` when following other users). Tabs: Overview (pinned or popular repositories, contribution calendar; a failed pinned or contribution request shows an error box), Repositories, Followers, Following. **Activity** opens your activity view.
 
 ## 13. Activity
 
@@ -213,11 +213,11 @@ Unified view with four sections:
 
 ### Start
 
-With no repository open, the Local screen offers **Add existing repository** (folder picker, discovers the Git root), **Clone repository**, and a list of saved repositories with **Open**, **Pin/Unpin**, **Remove**. Opening a repository loads its real status.
+With no repository open, the Local screen offers **Add existing repository** (folder picker, discovers the Git root), **Clone repository**, and a list of saved repositories with **Open**, **Pin/Unpin**, **Remove**. Git repositories directly inside the clone folder (default `Documents\GitHub`, set in Settings → Git) are detected automatically and added to the list without changing the last-opened order; new ones are marked **found in your clone folder**. Opening a repository loads its real status. On later starts, Patchwork restores the last opened repository, or the Local list when none was opened.
 
 ### Repository header
 
-Back button, repository name, branch/detached/unpublished badges, repository switcher, path, and actions: **Fetch**, **Pull**, **Push**, **Publish branch** (when no upstream), **Force push** (with confirmation, uses `--force-with-lease`), **Refresh**, **Explorer**, **Editor**, **Terminal**, **History**, **Compare**, **GitHub** (opens the repository screen), **Browser**. Banners show results, fetch summaries, and in-progress operations with **Abort**/**Continue** for merge and rebase. Git commands run hidden in the background; results and errors show inside Patchwork, so no console window opens.
+Back button (returns to the Local repository list), **All repositories** button (also returns to the list, as does clicking **Local** in the sidebar while a repository is open), repository name, branch/detached/unpublished badges, repository switcher, path, and actions: **Fetch**, **Pull**, **Push**, **Publish branch** (when no upstream), **Force push** (with confirmation, uses `--force-with-lease`), **Refresh**, **Explorer**, **Editor**, **Terminal**, **History**, **Compare**, **GitHub** (opens the repository screen), **Browser**. Banners show results, fetch summaries, and in-progress operations with **Abort**/**Continue** for merge and rebase. Git commands run hidden in the background; results and errors show inside Patchwork, so no console window opens.
 
 ### Tabs
 

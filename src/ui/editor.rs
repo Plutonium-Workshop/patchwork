@@ -5,10 +5,10 @@ use crate::app::App;
 use crate::message::Message;
 use crate::state::{EditorMsg, LocalMsg, OpenFile};
 use crate::syntax;
-use crate::ui::common::{self, icons, El};
+use crate::ui::common::{self, icons, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use iced::font::Weight;
-use iced::widget::{button, container, text, text_editor, Column, Row};
+use iced::widget::{button, container, text_editor, Column, Row};
 use iced::{Alignment, Font, Length};
 
 const PREVIEW_MAX_BYTES: usize = 200_000;

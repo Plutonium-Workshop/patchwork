@@ -8,9 +8,9 @@ use crate::git::{BlameLine, CommitNode, DiffLineKind, DiffStatus, FileDiff};
 use crate::message::Message;
 use crate::state::{CommandId, CommitDetailData, GraphRow, HistoryMsg, Load, Route};
 use crate::theme::Colors;
-use crate::ui::common::{self as ui, El};
+use crate::ui::common::{self as ui, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
-use iced::widget::{button, container, text, Column, Row, Space};
+use iced::widget::{button, container, Column, Row, Space};
 use iced::{Alignment, Background, Border, Color, Length};
 
 fn short(sha: &str) -> String {

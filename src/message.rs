@@ -52,5 +52,6 @@ pub enum Message {
     Update(UpdateMsg),
     Ports(PortsMsg),
     AvatarLoaded { url: String, result: Result<Vec<u8>, String> },
+    MarkdownImageLoaded(String),
     InboxCheck,
 }

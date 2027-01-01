@@ -6,10 +6,10 @@ use crate::github::types::{Event, Issue};
 use crate::message::Message;
 use crate::state::{ActivityMsg, Load, Route};
 use crate::theme::Colors;
-use crate::ui::common::{self, El};
+use crate::ui::common::{self, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::util;
-use iced::widget::{button, text, Column, Row};
+use iced::widget::{button, Column, Row};
 use iced::{Alignment, Font, Length};
 
 const SEMI: Font = Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT };

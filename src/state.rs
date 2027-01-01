@@ -1676,8 +1676,10 @@ pub struct ProfileData {
     pub following: Vec<User>,
     pub is_following: bool,
     pub is_self: bool,
-    pub contributions: Option<ContributionCalendar>,
-    pub pinned: Vec<PinnedRepo>,
+    /// Contribution calendar: `None` when no token is available, `Some(Err)` when the request failed.
+    pub contributions: Option<Result<ContributionCalendar, String>>,
+    /// Pinned repositories; an error is kept so the profile can show it instead of an empty list.
+    pub pinned: Result<Vec<PinnedRepo>, String>,
     /// Contents of the profile repo README (`{login}/{login}`), when the user has one.
     pub readme: Option<(String, String)>,
 }
@@ -1885,6 +1887,8 @@ pub enum LocalMsg {
     RepoListLoaded(Vec<LocalRepoRow>),
     OpenRepo(String),
     OpenRepoPath(PathBuf),
+    /// Returns to the first Local page (the list of repositories).
+    ShowHome,
     AddExisting,
     AddExistingPicked(Result<String, String>),
     InitRepo { path: String, name: String, branch: String },

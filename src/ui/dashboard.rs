@@ -7,7 +7,7 @@ use crate::state::{DashboardMsg, FeedFilter, Route};
 use crate::ui::common::*;
 use crate::ui::style::{BadgeKind, ButtonKind};
 use crate::util;
-use iced::widget::{container, scrollable, text, Column, Row};
+use iced::widget::{container, scrollable, Column, Row};
 use iced::{Alignment, Color, Length};
 
 pub fn view(app: &App) -> El<'_> {

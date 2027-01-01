@@ -7,7 +7,7 @@ use crate::state::{NotifFilter, NotificationsMsg};
 use crate::theme::Colors;
 use crate::ui::common::*;
 use crate::ui::style::{self, BadgeKind, ButtonKind};
-use iced::widget::{button, container, text, Column, Row};
+use iced::widget::{button, container, Column, Row};
 use iced::{Alignment, Length};
 
 fn notif_icon(kind: &str) -> &'static str {

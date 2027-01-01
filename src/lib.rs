@@ -8,6 +8,7 @@ pub mod db;
 pub mod git;
 pub mod github;
 pub mod icons;
+pub mod md_images;
 pub mod message;
 pub mod ports;
 pub mod state;

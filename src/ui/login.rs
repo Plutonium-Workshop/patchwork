@@ -6,7 +6,7 @@ use crate::state::{CommandId, LoginMethod, LoginMsg, SettingsMsg};
 use crate::ui::common::*;
 use crate::ui::style::{BadgeKind, ButtonKind};
 use crate::util;
-use iced::widget::{container, text, Column, Row};
+use iced::widget::{container, Column, Row};
 use iced::{Alignment, Length};
 
 pub fn view(app: &App) -> El<'_> {
