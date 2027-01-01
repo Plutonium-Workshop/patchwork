@@ -67,6 +67,7 @@ cargo run --quiet --example mkicon
 ## What was verified manually in this session
 
 - `cargo build` succeeds and produces `target\debug\patchwork.exe`.
+- The v0.1.4 release script ran on 2027-01-01: all 72 unit tests passed, it built `dist\Patchwork-Setup-0.1.4.exe` (10,815,567 bytes, SHA-256 `b0bb01a51bebf161c8da31319f081b061cbdc560e434d915a49a71fb7e69adce`), pushed commit `093981d` and tag `v0.1.4`, and published https://github.com/Plutonium-Workshop/patchwork/releases/tag/v0.1.4 with the installer asset.
 - Live update download probe on 2027-01-01: the real `GitHub::download_release_asset` code path (API asset URL, token, `Accept: application/octet-stream`, cross-host redirect) downloaded the v0.1.3 asset: 10,801,784 bytes starting with `MZ` (a valid PE installer). The full helper-driven install and restart over an installed app was not run.
 - The v0.1.3 release script ran on 2027-01-01: all 70 unit tests passed, it built `dist\Patchwork-Setup-0.1.3.exe` (10,801,784 bytes, SHA-256 `6a7f71037b27d78336ac94c425d07536236b83703cdc0f9039fd337f6e993049`), pushed commit `6cc7f03` and tag `v0.1.3`, and published https://github.com/Plutonium-Workshop/patchwork/releases/tag/v0.1.3 with the installer asset.
 - `cargo test --lib` passed 72 of 72 unit tests on 2027-01-01 (42 original tests plus 8 port-manager tests, 6 Markdown renderer tests, 4 Markdown image loader tests, 1 GraphQL camelCase test, 2 animation helper tests, 7 self-update helper tests, 1 local repository database test and 1 clone-folder scan test).
