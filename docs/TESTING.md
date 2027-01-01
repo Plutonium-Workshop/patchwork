@@ -67,6 +67,7 @@ cargo run --quiet --example mkicon
 ## What was verified manually in this session
 
 - `cargo build` succeeds and produces `target\debug\patchwork.exe`.
+- The v0.1.3 release script ran on 2027-01-01: all 70 unit tests passed, it built `dist\Patchwork-Setup-0.1.3.exe` (10,801,784 bytes, SHA-256 `6a7f71037b27d78336ac94c425d07536236b83703cdc0f9039fd337f6e993049`), pushed commit `6cc7f03` and tag `v0.1.3`, and published https://github.com/Plutonium-Workshop/patchwork/releases/tag/v0.1.3 with the installer asset.
 - `cargo test --lib` passed 70 of 70 unit tests on 2027-01-01 (41 original tests plus 8 port-manager tests, 6 Markdown renderer tests, 4 Markdown image loader tests, 1 GraphQL camelCase test, 2 animation helper tests, 6 self-update helper tests, 1 local repository database test and 1 clone-folder scan test).
 - The v0.1.3 changes compile and pass their tests, but the pinned cards, non-ASCII shaping, profile error states, downloaded Markdown images/SVG badges, runtime taskbar icon, clone-folder detection and Local list navigation were not viewed on screen in this session; the taskbar icon was not checked on screen or on a taskbar.
 - `scripts/make-icon.ps1` ran and regenerated `assets/logo-mark.png`, `assets/icon-256.png` and `assets/icon.ico` from `examples/mkicon.rs`.
