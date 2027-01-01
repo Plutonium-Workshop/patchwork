@@ -42,7 +42,7 @@ cargo build
 
 Without a GNU C toolchain on `PATH`, the GNU target fails with `error calling dlltool 'dlltool.exe': program not found`. Either add the toolchain or use the MSVC target above.
 
-Both paths produce the same application. Distributable installers should be built with the MSVC toolchain.
+Both paths produce the same application. Either toolchain can build the distributable installer; the v0.1.0–v0.1.2 installers were built with the GNU toolchain on this machine.
 
 ## Environment variables
 
