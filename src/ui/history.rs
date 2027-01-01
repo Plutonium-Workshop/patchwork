@@ -159,13 +159,6 @@ pub(crate) fn diff_card<'a>(c: &Colors, f: &FileDiff) -> El<'a> {
     ui::card_pad(c, col)
 }
 
-fn matches_filter(cm: &CommitNode, q: &str) -> bool {
-    cm.summary.to_lowercase().contains(q)
-        || cm.author.to_lowercase().contains(q)
-        || cm.sha.to_lowercase().starts_with(q)
-        || cm.refs.iter().any(|r| r.to_lowercase().contains(q))
-}
-
 fn lane_count(graph: &[GraphRow]) -> usize {
     let mut max = 0usize;
     for g in graph {
@@ -284,65 +277,111 @@ fn commit_row<'a>(
 
 fn left_panel<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
+    let h = &app.history;
     let mut col = Column::new().spacing(8).width(Length::Fill);
-    col = col.push(ui::input(
-        c,
-        "Filter commits by message, author, ref or SHA",
-        &app.history.filter,
-        |v| Message::History(HistoryMsg::Filter(v)),
-    ));
+
+    // Search controls: message text, author, date range, ref scope and explicit Search.
+    col = col.push(
+        Row::new()
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .push(container(ui::input_submit(
+                c,
+                "Search commit messages…",
+                &h.filter,
+                |v| Message::History(HistoryMsg::Filter(v)),
+                Some(Message::History(HistoryMsg::Search)),
+            )).width(Length::Fill))
+            .push(ui::btn(c, "Search", Some(Message::History(HistoryMsg::Search)), ButtonKind::Primary))
+            .push(ui::btn(c, "Clear", Some(Message::History(HistoryMsg::ClearSearch)), ButtonKind::Ghost)),
+    );
+    col = col.push(
+        Row::new()
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .push(container(ui::input_submit(
+                c,
+                "Filter by author (name or email)",
+                &h.author_filter,
+                |v| Message::History(HistoryMsg::AuthorFilter(v)),
+                Some(Message::History(HistoryMsg::Search)),
+            )).width(Length::Fill))
+            .push(container(ui::input_submit(
+                c,
+                "From date",
+                &h.date_from,
+                |v| Message::History(HistoryMsg::DateFrom(v)),
+                Some(Message::History(HistoryMsg::Search)),
+            )).width(Length::Fixed(118.0)))
+            .push(container(ui::input_submit(
+                c,
+                "To date",
+                &h.date_to,
+                |v| Message::History(HistoryMsg::DateTo(v)),
+                Some(Message::History(HistoryMsg::Search)),
+            )).width(Length::Fixed(118.0))),
+    );
+    col = col.push(
+        Row::new()
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .push(ui::check(c, "All branches and tags", h.all_refs, |b| Message::History(HistoryMsg::AllRefs(b))))
+            .push(ui::small(c, "Dates accept YYYY-MM-DD, ISO 8601 or relative values such as 2 weeks ago.")),
+    );
+    if h.search_active {
+        col = col.push(ui::small(c, "Search results come from git log with your message, author, date and ref filters."));
+    }
+
     let content: El<'a> = match &app.history.commits {
         Load::Idle | Load::Loading => ui::loading(c, "Reading commit history…"),
         Load::Failed(e) => ui::error_box(c, e, Some(Message::Command(CommandId::Refresh))),
         Load::Ready(commits) => {
             if commits.is_empty() {
-                ui::empty(
-                    c,
-                    "commit",
-                    "No commits yet",
-                    "Create a commit in this repository to start its history.",
-                )
+                if h.search_active {
+                    ui::empty(c, "filter", "No matching commits", "Adjust the message, author, date range or ref scope, then search again.")
+                } else {
+                    ui::empty(
+                        c,
+                        "commit",
+                        "No commits yet",
+                        "Create a commit in this repository to start its history.",
+                    )
+                }
             } else {
                 let lanes = lane_count(&app.history.graph);
                 let verticals = compute_verticals(&app.history.graph, commits.len(), lanes);
-                let q = app.history.filter.trim().to_lowercase();
-                let filtered: Vec<(usize, &CommitNode)> = commits
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, cm)| q.is_empty() || matches_filter(cm, &q))
-                    .collect();
-                if filtered.is_empty() {
-                    ui::empty(c, "filter", "No matching commits", "Try a different filter, or clear the filter field.")
-                } else {
-                    let mut outer = Column::new().spacing(8).width(Length::Fill);
-                    outer = outer.push(ui::small(
-                        c,
-                        format!(
-                            "Showing {} of {} loaded commits{}",
-                            filtered.len(),
-                            commits.len(),
-                            if q.is_empty() { String::new() } else { " (filtered)".to_string() }
-                        ),
-                    ));
-                    let mut list = Column::new().spacing(2).width(Length::Fill);
-                    for (idx, commit) in filtered {
-                        let vert_row: &[Option<usize>] = verticals.get(idx).map(|v| v.as_slice()).unwrap_or(&[]);
-                        list = list.push(commit_row(app, idx, commit, lanes, vert_row));
-                    }
-                    outer = outer.push(list);
-                    if commits.len() >= app.history.limit && app.history.limit < 2000 {
-                        outer = outer.push(ui::btn_icon(
-                            c,
-                            "plus",
-                            Some(&format!("Load more ({} of up to 2000)", app.history.limit)),
-                            Some(Message::History(HistoryMsg::LoadMore)),
-                            ButtonKind::Secondary,
-                        ));
-                    } else if commits.len() >= app.history.limit {
-                        outer = outer.push(ui::small(c, "History limit reached (2000 commits). Use the repository filter or the Compare screen for older ranges."));
-                    }
-                    outer.into()
+                let mut outer = Column::new().spacing(8).width(Length::Fill);
+                outer = outer.push(ui::small(
+                    c,
+                    if h.search_active {
+                        format!("{} matching commit(s)", commits.len())
+                    } else {
+                        format!("{} loaded commit(s)", commits.len())
+                    },
+                ));
+                let mut list = Column::new().spacing(2).width(Length::Fill);
+                for (idx, commit) in commits.iter().enumerate() {
+                    let vert_row: &[Option<usize>] = verticals.get(idx).map(|v| v.as_slice()).unwrap_or(&[]);
+                    list = list.push(commit_row(app, idx, commit, lanes, vert_row));
                 }
+                outer = outer.push(list);
+                let cap = if h.search_active { 1000 } else { 2000 };
+                if commits.len() >= h.limit && h.limit < cap {
+                    outer = outer.push(ui::btn_icon(
+                        c,
+                        "plus",
+                        Some(&format!("Load more ({} of up to {cap})", h.limit)),
+                        Some(Message::History(HistoryMsg::LoadMore)),
+                        ButtonKind::Secondary,
+                    ));
+                } else if commits.len() >= h.limit && h.search_active {
+                    outer = outer.push(ui::small(c, "Search limit reached (1000 commits). Narrow the message, author or date filters to find older matches."));
+                } else if commits.len() >= h.limit {
+                    outer = outer.push(ui::small(c, "History limit reached (2000 commits). Search with filters or use Compare for older ranges."));
+                } else if h.search_active {
+                    outer = outer.push(ui::small(c, "Select a commit to open its details, changed files and diffs."));
+                }
+                outer.into()
             }
         }
     };

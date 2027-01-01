@@ -74,35 +74,49 @@ fn local_home<'a>(app: &'a App) -> El<'a> {
 
 fn local_repo_row<'a>(c: &Colors, r: &LocalRepoRow) -> El<'a> {
     let cc = *c;
+    let missing = !std::path::Path::new(&r.path).is_dir();
     let mut title = Row::new().spacing(8).align_y(Alignment::Center)
+        .push(icons::icon(if missing { "alert" } else { "folder" }, 16.0, if missing { c.danger } else { c.accent }))
         .push(text(r.name.clone()).size(14).color(c.text).font(SEMI));
     if r.pinned {
         title = title.push(badge(c, "Pinned", BadgeKind::Accent));
     }
-    let state = if r.last_opened > 0 {
+    if missing {
+        title = title.push(badge(c, "Missing", BadgeKind::Danger));
+    }
+    let state = if missing {
+        "folder was moved or deleted".to_string()
+    } else if r.last_opened > 0 {
         format!("opened {}", crate::util::relative_time_now(r.last_opened))
     } else {
         "found in your clone folder".to_string()
     };
     title = title.push(small(c, state));
-    let info = Column::new()
+    let mut info = Column::new()
         .spacing(2)
         .width(Length::Fill)
         .push(title)
         .push(text(r.path.clone()).size(11.5).color(c.text_muted).font(MONO));
-    let row = Row::new()
+    if missing {
+        info = info.push(small(c, "Locate the repository to update its path, or remove it from the recent list. Files are never deleted."));
+    }
+    let mut row = Row::new()
         .spacing(10)
         .align_y(Alignment::Center)
-        .push(icons::icon("folder", 18.0, c.accent))
-        .push(container(info).width(Length::Fill))
-        .push(btn_sm(c, "Open", Some(lmsg(LocalMsg::OpenRepo(r.path.clone()))), ButtonKind::Primary))
-        .push(btn_sm(
+        .push(container(info).width(Length::Fill));
+    if missing {
+        row = row.push(btn_sm(c, "Locate…", Some(lmsg(LocalMsg::RelocateRepo(r.path.clone()))), ButtonKind::Primary));
+        row = row.push(btn_sm(c, "Remove", Some(lmsg(LocalMsg::RemoveRepo(r.path.clone()))), ButtonKind::Ghost));
+    } else {
+        row = row.push(btn_sm(c, "Open", Some(lmsg(LocalMsg::OpenRepo(r.path.clone()))), ButtonKind::Primary));
+        row = row.push(btn_sm(
             c,
             if r.pinned { "Unpin" } else { "Pin" },
             Some(lmsg(LocalMsg::TogglePin(r.path.clone()))),
             ButtonKind::Ghost,
-        ))
-        .push(btn_sm(c, "Remove", Some(lmsg(LocalMsg::RemoveRepo(r.path.clone()))), ButtonKind::Ghost));
+        ));
+        row = row.push(btn_sm(c, "Remove", Some(lmsg(LocalMsg::RemoveRepo(r.path.clone()))), ButtonKind::Ghost));
+    }
     container(row)
         .padding([8, 12])
         .width(Length::Fill)
@@ -445,7 +459,7 @@ fn render_file_diff<'a>(c: &Colors, fd: &FileDiff) -> El<'a> {
         .into()
 }
 
-fn diff_panel<'a>(app: &'a App) -> Option<El<'a>> {
+pub(crate) fn diff_panel<'a>(app: &'a App) -> Option<El<'a>> {
     let c = &app.colors;
     let diff: &LocalDiffView = app.local.diff.as_ref()?;
     let cc = *c;

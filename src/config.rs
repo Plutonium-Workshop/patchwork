@@ -235,9 +235,12 @@ impl Default for Settings {
 /// Built-in, remappable shortcuts. Action ids are stable and stored in settings.
 pub const DEFAULT_SHORTCUTS: &[(&str, &str)] = &[
     ("open_palette", "Ctrl+K"),
+    ("show_shortcuts", "Ctrl+/"),
     ("toggle_sidebar", "Ctrl+B"),
     ("open_settings", "Ctrl+,"),
     ("refresh", "F5"),
+    ("refresh_repo", "Ctrl+R"),
+    ("open_repository", "Ctrl+O"),
     ("new_terminal", "Ctrl+Shift+T"),
     ("go_dashboard", "Ctrl+1"),
     ("go_local", "Ctrl+2"),
@@ -246,6 +249,15 @@ pub const DEFAULT_SHORTCUTS: &[(&str, &str)] = &[
     ("go_issues", "Ctrl+5"),
     ("go_pulls", "Ctrl+6"),
     ("go_notifications", "Ctrl+7"),
+    ("go_branches", "Ctrl+Shift+2"),
+    ("go_stashes", "Ctrl+Shift+3"),
+    ("go_templates", "Ctrl+Shift+4"),
+    ("go_cloudflare", "Ctrl+Shift+9"),
+    ("local_commit", "Ctrl+Shift+M"),
+    ("local_fetch", "Ctrl+Shift+F"),
+    ("local_pull", "Ctrl+Shift+L"),
+    ("local_push", "Ctrl+Shift+U"),
+    ("new_branch", "Ctrl+Shift+B"),
     ("save_file", "Ctrl+S"),
     ("find_in_file", "Ctrl+F"),
     ("command_line", "Ctrl+`"),
@@ -254,9 +266,12 @@ pub const DEFAULT_SHORTCUTS: &[(&str, &str)] = &[
 pub fn shortcut_description(action: &str) -> &'static str {
     match action {
         "open_palette" => "Open command palette",
+        "show_shortcuts" => "Show keyboard shortcuts",
         "toggle_sidebar" => "Show or hide the sidebar",
         "open_settings" => "Open settings",
         "refresh" => "Refresh the current view",
+        "refresh_repo" => "Refresh local repository data",
+        "open_repository" => "Open a local repository folder",
         "new_terminal" => "New terminal session",
         "go_dashboard" => "Go to Dashboard",
         "go_local" => "Go to Local Changes",
@@ -265,6 +280,15 @@ pub fn shortcut_description(action: &str) -> &'static str {
         "go_issues" => "Go to Issues",
         "go_pulls" => "Go to Pull Requests",
         "go_notifications" => "Go to Notifications",
+        "go_branches" => "Go to Branch Manager",
+        "go_stashes" => "Go to Stash Manager",
+        "go_templates" => "Go to Repository Templates",
+        "go_cloudflare" => "Go to Cloudflare",
+        "local_commit" => "Create a commit",
+        "local_fetch" => "Fetch from the remote",
+        "local_pull" => "Pull the current branch",
+        "local_push" => "Push the current branch",
+        "new_branch" => "Create a new branch",
         "save_file" => "Save the current editor file",
         "find_in_file" => "Find in the current editor file",
         "command_line" => "New terminal in the current repository",
@@ -282,7 +306,7 @@ pub fn default_clone_dir() -> String {
 }
 
 /// Parse a shortcut string such as "Ctrl+Shift+K" into a normalized binding.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Binding {
     pub ctrl: bool,
     pub shift: bool,
@@ -367,6 +391,21 @@ mod tests {
         assert_eq!(b.key, "t");
         assert!(b.matches("t", true, true, false));
         assert!(!b.matches("t", true, false, false));
+    }
+
+    #[test]
+    fn default_shortcuts_are_unique_and_parseable() {
+        use std::collections::HashSet;
+        let mut seen = HashSet::new();
+        for (action, text) in DEFAULT_SHORTCUTS {
+            let binding = Binding::parse(text).unwrap_or_else(|| panic!("invalid default binding for {action}: {text}"));
+            let function_key = binding.key.len() >= 2
+                && binding.key.starts_with('f')
+                && binding.key[1..].parse::<u8>().map(|n| (1..=12).contains(&n)).unwrap_or(false);
+            assert!(binding.ctrl || binding.alt || function_key, "{action} must use Ctrl, Alt or a function key");
+            assert!(seen.insert(binding.clone()), "duplicate shortcut for {action}: {text}");
+            assert_ne!(shortcut_description(action), "Shortcut", "missing description for {action}");
+        }
     }
 
     #[test]

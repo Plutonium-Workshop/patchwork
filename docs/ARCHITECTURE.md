@@ -17,8 +17,16 @@ src/
 ├── icons.rs             Inline stroke SVG icon set, cached handles
 ├── util.rs              Paths, time/number formatting, fuzzy matching, opening URLs/paths/Explorer
 ├── auth/mod.rs          OAuth Device Flow, token validation, Windows Credential Manager, Secret wrapper
-├── db.rs                SQLite (rusqlite bundled): schema, settings, accounts, cache, workspaces, recents, alerts
-├── git.rs               Local Git wrapper over the real `git` CLI: parsing and all local operations;
+├── cloudflare/          Official Cloudflare API client, serde types, errors + permission guidance,
+│                        Windows Credential Manager helpers for API tokens (service Patchwork.Cloudflare)
+├── clone.rs             Background `git clone` with progress parsing, sanitized URLs, cancellation,
+│                        partial-folder cleanup and broadcast CloneEvent stream
+├── git_history.rs       Safe Git invocation logging: redaction/truncation and `git_command_history` records
+├── templates.rs         Built-in local project templates, license texts, validation and file scaffolding
+├── db.rs                SQLite (rusqlite bundled): schema, settings, accounts, cache, workspaces, recents, alerts,
+│                        local repos, git_command_history, cloudflare_credentials (metadata only), local_templates
+├── git.rs               Local Git wrapper over the real `git` CLI: parsing and all local operations (branches with
+│                        ahead/behind, upstream tracking, remote-tracking delete, stash pop sync, log search);
 │                        runs `git` hidden (`CREATE_NO_WINDOW`, non-interactive env), output captured in-app
 ├── github/
 │   ├── mod.rs           HTTP client, auth headers, ETag cache, rate-limit tracking, pagination, ApiError
@@ -40,10 +48,12 @@ src/
 │   ├── mod.rs           Tick scheduler, shortcuts, palette, command dispatch, window events, run_blocking
 │   ├── auth.rs          Sign-in/out, device polling, account switching, scope refresh
 │   ├── github_a.rs      Dashboard, repositories, remote repo, issue overlay, pull overlay
-│   ├── github_b.rs      Global issues/pulls, Actions, notifications, search, social, activity, updater
-│   ├── local.rs         Local Git, History, Compare, Workspace state updates
+│   ├── github_b.rs      Global issues/pulls (incl. closed/merged/draft filters), Actions, notifications, search, social, activity, updater
+│   ├── local.rs         Local Git, History (search/filters), Compare, Workspace, Git command history state updates
 │   ├── editor.rs        Terminal sessions UI events, integrated editor
-│   └── misc.rs          Modals, confirmations, pending actions, Settings, updater install
+│   ├── cloudflare.rs    Cloudflare connect/switch/disconnect, zones/DNS, Workers, Pages, Tunnels, analytics
+│   ├── templates.rs     GitHub template search/generate, local template create/edit/delete
+│   └── misc.rs          Modals (clone progress, release notes generation), confirmations, pending actions, Settings, updater install
 └── ui/                  View layer (the Elm "view" half)
     ├── style.rs         Shared widget styles (buttons, inputs, cards, badges, scrollbars, title/status bar)
     ├── common.rs        Building blocks: page/card/section, text tokens, inputs, textarea, tabs, states,
@@ -53,6 +63,11 @@ src/
     ├── ports.rs         Ports & tunnels screen (listeners, quick commands, cloudflared tunnels)
     ├── login.rs, dashboard.rs, repos.rs, remote.rs, issues.rs, pulls.rs, actions.rs, notifications.rs,
     ├── search.rs, social.rs, activity.rs, local.rs, history.rs, compare.rs, workspace.rs, terminal.rs,
+    ├── branches.rs      Branch manager: current summary, relationship view, local/remote lists, tracking, compare
+    ├── stashes.rs       Stash manager: create with message/untracked, list, inline diff, apply/pop/drop, conflicts
+    ├── git_history.rs   Git command history: search, status filters, detail output
+    ├── templates.rs     Repository templates screen: GitHub templates + local/custom project templates
+    ├── cloudflare.rs    Cloudflare manager tabs: Overview, Domains & DNS, Workers, Pages, Tunnels, Analytics, Accounts
     └── editor.rs, settings.rs, modals.rs, palette.rs
 ```
 
@@ -63,6 +78,8 @@ src/
 - **Tokio** (enabled through Iced's `tokio` feature) runs async tasks created with `Task::perform`. Network calls use `reqwest` with `native-tls` (Windows SChannel).
 - **Blocking work** (Git subprocesses, file dialogs, filesystem, PTY spawn, installer launch) runs through `update::run_blocking`, which wraps `tokio::task::spawn_blocking`. UI state is never touched from worker threads; results come back as messages. `update::local::git_task` is the shared helper for "run this closure against a `Git` instance and map the result to a message".
 - **PTY output** is delivered through a global `tokio::sync::broadcast` channel (`terminal::term_events()`); an Iced subscription (`terminal_stream`) forwards `TermEvent::Output` / `Exited` into `Message::TermEvent`.
+- **Clone progress** uses the same broadcast pattern: `clone::start(url, destination)` spawns the async `git clone` with progress output, emits `CloneEvent::{Started, Progress, Done, Cancelled}` on `clone::events()`, and the `clone_event_stream` Iced subscription turns those into `Message::CloneEvent`. `clone::cancel()` sets the active cancellation token and kills the git process; partial destination folders created for the cancelled clone are removed. Closing the window also calls `clone::cancel()`.
+- **Cloudflare credentials** live only in Windows Credential Manager (`Patchwork.Cloudflare`, one target per saved connection). SQLite stores account metadata, labels, active selection and status only. API tokens are never logged, shown after entry or included in command history; the client sends them only in the `Authorization: Bearer` header to `api.cloudflare.com`.
 - **Markdown images** use the same pattern: `md_images::request(url)` starts a one-time download on a dedicated Tokio runtime (public URLs only, no GitHub token), caches the decoded raster or SVG handle, and sends the URL on `md_images::events()`; the `markdown_image_stream` subscription turns that into `Message::MarkdownImageLoaded`, which redraws the view. GitHub `blob` image URLs are converted to `raw.githubusercontent.com` first.
 - **Tick scheduler**: one 200 ms `Subscription` (`Message::Tick`) drives toast expiry, periodic resizes for terminal sessions, system-theme polling, deep-link inbox polling, token expiry checks, OAuth device-flow polling, notification polling (default 60 s, minimum 30 s), auto-fetch (default 10 min, 0 disables) and workflow-run refresh while a run detail is open.
 - **Animation frames**: a 30 fps `Subscription` (`Message::AnimTick`) is added only while something is moving (`App::subscription` asks `AnimState::active`, plus the ports output reveal and toast enter). It renders the modal/palette open and close transitions (dimmed backdrop fades, panel eases a few pixels), the short route-change fade, the toast rise and the expanded output-panel fade, and prunes finished closing snapshots. When nothing moves the subscription is removed, so the app stays idle.
@@ -70,7 +87,7 @@ src/
 ## 3. State and navigation
 
 - `App` (`src/app.rs`) owns settings, database handle, account list and active token, a `GitHub` client, navigation (`Route`, `route_history`), overlays (`issue_view`, `pull_view`, `Modal`), palette, toasts, and one state struct per screen (`DashboardState`, `ReposState`, `RemoteRepoState`, …).
-- `Route` covers Dashboard, Activity, Notifications, Search, Repositories, RemoteRepo{owner,name}, Issues, Pulls, Actions, Gists, Organizations, Profile{login}, Local, History, Compare, Workspace, Terminal, Editor, Settings. Routes serialise to a string so the last route can be restored on start-up (`restore_route`).
+- `Route` covers Dashboard, Activity, Notifications, Search, Repositories, RemoteRepo{owner,name}, Templates, Issues, Pulls, Actions, Gists, Organizations, Profile{login}, Local, Branches, Stashes, History, GitHistory, Compare, Cloudflare, Workspace, Terminal, Editor, Settings. Routes serialise to a string so the last route can be restored on start-up (`restore_route`).
 - Async data is wrapped in `Load<T>` (`Idle | Loading | Ready(T) | Failed(String)`), which every screen renders uniformly (loading row, error block, empty state, or content).
 - Overlays are composed in `ui::shell::view` with Iced's `stack`: base screen → modal → palette → toasts. Issue detail and PR detail are full-window panels dispatched by `issues::overlay` / `pulls::overlay`; the remote file viewer/commit detail is stacked over the repository screen by `remote::overlay`.
 - Every account change calls `reset_account_scoped_state()` so data from one account never leaks into another session.

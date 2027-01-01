@@ -837,14 +837,19 @@ fn tab_releases(app: &App) -> El<'_> {
     let c = &app.colors;
     let r = &app.remote;
     let signed_in = app.signed_in();
-    let bar = row![hfill()]
+    let busy = r.release_action_busy;
+    let mut bar = row![hfill()]
         .spacing(8)
-        .align_y(Alignment::Center)
+        .align_y(Alignment::Center);
+    if busy {
+        bar = bar.push(small(c, "Working on release assets…"));
+    }
+    let bar = bar
         .push(btn_icon(
             c,
             "plus",
             Some("New release"),
-            signed_in.then_some(Message::Remote(RemoteMsg::NewRelease)),
+            (signed_in && !busy).then_some(Message::Remote(RemoteMsg::NewRelease)),
             ButtonKind::Primary,
         ))
         .push(btn_icon(
@@ -882,14 +887,20 @@ fn tab_releases(app: &App) -> El<'_> {
             if signed_in {
                 head = head.push(btn_sm(
                     c,
+                    "Upload asset",
+                    (!busy).then_some(Message::Remote(RemoteMsg::UploadReleaseAsset(rel.id))),
+                    ButtonKind::Secondary,
+                ));
+                head = head.push(btn_sm(
+                    c,
                     "Edit",
-                    Some(Message::Remote(RemoteMsg::EditRelease(rel.id))),
+                    (!busy).then_some(Message::Remote(RemoteMsg::EditRelease(rel.id))),
                     ButtonKind::Secondary,
                 ));
                 head = head.push(btn_sm(
                     c,
                     "Delete",
-                    Some(Message::Remote(RemoteMsg::DeleteRelease(rel.id))),
+                    (!busy).then_some(Message::Remote(RemoteMsg::DeleteRelease(rel.id))),
                     ButtonKind::Danger,
                 ));
             }
@@ -911,22 +922,47 @@ fn tab_releases(app: &App) -> El<'_> {
                     inner = inner.push(small(c, "Release notes are shortened. Open the release on GitHub for the full text."));
                 }
             }
-            if !rel.assets.is_empty() {
+            if rel.assets.is_empty() {
+                if signed_in {
+                    inner = inner.push(small(c, "No assets attached yet. Use Upload asset to attach a file to this release."));
+                }
+            } else {
                 let mut assets = Column::new().spacing(4).width(Length::Fill);
                 for asset in &rel.assets {
-                    let asset_row = Row::new()
+                    let mut asset_row = Row::new()
                         .spacing(8)
                         .align_y(Alignment::Center)
                         .push(icons::icon("download", 13.0, c.text_secondary))
-                        .push(body(c, asset.name.clone()))
+                        .push(body(c, asset.name.clone()));
+                    if asset.state != "uploaded" && !asset.state.is_empty() {
+                        asset_row = asset_row.push(badge(c, asset.state.clone(), BadgeKind::Warning));
+                    }
+                    asset_row = asset_row
                         .push(small(c, format_bytes(asset.size)))
                         .push(small(c, format!("{} downloads", format_number(asset.download_count))))
-                        .push(hfill())
-                        .push(link_btn(c, "Download", Some(Message::OpenUrl(asset.browser_download_url.clone()))));
+                        .push(hfill());
+                    if signed_in {
+                        asset_row = asset_row.push(btn_sm(
+                            c,
+                            "Download",
+                            (!busy).then_some(Message::Remote(RemoteMsg::DownloadReleaseAsset { url: asset.url.clone(), name: asset.name.clone() })),
+                            ButtonKind::Secondary,
+                        ));
+                        asset_row = asset_row.push(btn_sm(
+                            c,
+                            "Delete",
+                            (!busy).then_some(Message::Remote(RemoteMsg::DeleteReleaseAsset { release_id: rel.id, asset_id: asset.id })),
+                            ButtonKind::Ghost,
+                        ));
+                    }
+                    asset_row = asset_row.push(link_btn(c, "Open on GitHub", Some(Message::OpenUrl(asset.browser_download_url.clone()))));
                     assets = assets.push(asset_row);
                 }
                 inner = inner.push(h3(c, "Assets"));
                 inner = inner.push(assets);
+                if signed_in {
+                    inner = inner.push(small(c, "Download saves the asset through your GitHub authentication. Delete asks for confirmation. Assets larger than 1.5 GiB must be uploaded on GitHub."));
+                }
             }
             col = col.push(card_pad(c, inner));
         }

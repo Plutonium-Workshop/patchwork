@@ -489,13 +489,17 @@ impl Git {
             let is_remote = name.starts_with("refs/remotes/") || (cols[2].is_empty() && name.contains('/') && !name.starts_with("refs/heads"));
             // for-each-ref refname:short gives "origin/main" for remotes; detect via refname full form below.
             let _ = is_remote;
+            let track = cols[4].trim().trim_matches(|c| c == '[' || c == ']').to_string();
+            let (ahead, behind) = parse_track_counts(&track);
             result.push(BranchInfo {
                 name,
                 sha: cols[1].to_string(),
                 upstream: if cols[2].is_empty() { None } else { Some(cols[2].to_string()) },
                 is_current: cols[3].trim() == "*",
                 is_remote: false,
-                track: cols[4].trim().trim_matches(|c| c == '[' || c == ']').to_string(),
+                track,
+                ahead,
+                behind,
             });
         }
         // Mark remote branches reliably using full refnames.
@@ -559,6 +563,41 @@ impl Git {
     pub fn publish_branch(&self, name: &str) -> Result<String, GitError> {
         let out = self.run(&["push", "-u", "origin", name])?;
         Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    /// Points `branch` at `upstream` (for example `origin/main`).
+    pub fn set_upstream(&self, branch: &str, upstream: &str) -> Result<(), GitError> {
+        let branch = validate_ref_arg("branch", branch)?;
+        let upstream = validate_ref_arg("upstream branch", upstream)?;
+        let spec = format!("--set-upstream-to={upstream}");
+        self.run(&["branch", &spec, branch]).map(|_| ())
+    }
+
+    /// Removes a local remote-tracking ref such as `origin/feature` without touching the remote.
+    pub fn delete_remote_tracking_branch(&self, remote_branch: &str) -> Result<(), GitError> {
+        let remote_branch = validate_ref_arg("remote-tracking branch", remote_branch)?;
+        if !remote_branch.contains('/') {
+            return Err(GitError::new("Specify the remote-tracking branch as <remote>/<branch>."));
+        }
+        self.run(&["branch", "-dr", remote_branch]).map(|_| ())
+    }
+
+    /// Pushes `branch` to `origin`. Optionally sets its upstream and uses a lease-protected force push.
+    pub fn push_branch(&self, branch: &str, set_upstream: bool, force_with_lease: bool) -> SyncOutcome {
+        let branch = match validate_ref_arg("branch", branch) {
+            Ok(b) => b,
+            Err(e) => return SyncOutcome::Failed { output: e.0 },
+        };
+        let mut args: Vec<&str> = vec!["push"];
+        if force_with_lease {
+            args.push("--force-with-lease");
+        }
+        if set_upstream {
+            args.push("-u");
+        }
+        args.push("origin");
+        args.push(branch);
+        scrub_sync_outcome(self.sync_outcome(&args))
     }
 
     // ---------- Remotes & sync ----------
@@ -749,6 +788,11 @@ impl Git {
         self.run(&["stash", "pop", &format!("stash@{{{index}}}")]).map(|_| ())
     }
 
+    /// Pops a stash and reports merge conflicts with their file list. Git keeps the stash on conflict.
+    pub fn stash_pop_sync(&self, index: usize) -> SyncOutcome {
+        self.sync_outcome(&["stash", "pop", &format!("stash@{{{index}}}")])
+    }
+
     pub fn stash_apply(&self, index: usize) -> SyncOutcome {
         self.sync_outcome(&["stash", "apply", &format!("stash@{{{index}}}")])
     }
@@ -815,6 +859,60 @@ impl Git {
             return Ok(Vec::new());
         }
         Ok(parse_log(&out.1))
+    }
+
+    /// Searches commits by message (literal, case-insensitive), author, date range and ref scope.
+    pub fn log_search(
+        &self,
+        limit: usize,
+        author: Option<&str>,
+        since: Option<&str>,
+        until: Option<&str>,
+        text: Option<&str>,
+        all_refs: bool,
+    ) -> Result<Vec<CommitNode>, GitError> {
+        let author = clean_history_filter("author", author)?;
+        let since = clean_history_filter("since date", since)?;
+        let until = clean_history_filter("until date", until)?;
+        let text = clean_history_filter("search text", text)?;
+        if !self.has_head() && !all_refs {
+            return Ok(Vec::new());
+        }
+        let limit = limit.clamp(1, 1000);
+        let n = format!("-n{limit}");
+        let mut args: Vec<String> = vec![
+            "log".into(),
+            "--topo-order".into(),
+            "--date-order".into(),
+            n,
+            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e".into(),
+        ];
+        if all_refs {
+            args.push("--all".into());
+        }
+        if let Some(a) = author {
+            args.push(format!("--author={a}"));
+        }
+        if let Some(s) = since {
+            args.push(format!("--since={s}"));
+        }
+        if let Some(u) = until {
+            args.push(format!("--until={u}"));
+        }
+        if let Some(t) = text {
+            args.push("--fixed-strings".into());
+            args.push("--regexp-ignore-case".into());
+            args.push(format!("--grep={t}"));
+        }
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let (ok, output) = self.try_run(&refs);
+        if !ok {
+            if !self.has_head() {
+                return Ok(Vec::new());
+            }
+            return Err(GitError::new(if output.trim().is_empty() { "Could not search commits.".to_string() } else { output }));
+        }
+        Ok(parse_log(&output))
     }
 
     pub fn log_range(&self, base: &str, head: &str, limit: usize) -> Result<Vec<CommitNode>, GitError> {
@@ -968,6 +1066,90 @@ pub fn parse_github_remote(url: &str) -> Option<(String, String)> {
         None
     } else {
         Some((owner.to_string(), repo.to_string()))
+    }
+}
+
+/// Parses Git's `%(upstream:track)` summary such as `ahead 2, behind 1`.
+/// `[gone]` and unknown text yield `(0, 0)`.
+pub fn parse_track_counts(track: &str) -> (u32, u32) {
+    let mut ahead = 0u32;
+    let mut behind = 0u32;
+    let mut pending: Option<&str> = None;
+    for raw in track.split(|c: char| c == ',' || c.is_whitespace()) {
+        let token = raw.trim_matches(|c| c == '[' || c == ']');
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(kind) = pending.take() {
+            if let Ok(n) = token.parse::<u32>() {
+                if kind == "ahead" {
+                    ahead = n;
+                } else {
+                    behind = n;
+                }
+            }
+            continue;
+        }
+        match token {
+            "ahead" => pending = Some("ahead"),
+            "behind" => pending = Some("behind"),
+            _ => {}
+        }
+    }
+    (ahead, behind)
+}
+
+fn validate_ref_arg<'a>(what: &str, value: &'a str) -> Result<&'a str, GitError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(GitError::new(format!("A {what} name is required.")));
+    }
+    if trimmed.starts_with('-') {
+        return Err(GitError::new(format!("Invalid {what} name: it cannot start with '-'.")));
+    }
+    if trimmed.contains('\0') || trimmed.chars().any(|c| c == '\n' || c == '\r') {
+        return Err(GitError::new(format!("Invalid {what} name.")));
+    }
+    Ok(trimmed)
+}
+
+fn clean_history_filter<'a>(what: &str, value: Option<&'a str>) -> Result<Option<&'a str>, GitError> {
+    match value.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(v) if v.chars().any(|c| c == '\0' || c == '\n' || c == '\r') => Err(GitError::new(format!("The {what} filter contains invalid control characters."))),
+        Some(v) => Ok(Some(v)),
+    }
+}
+
+/// Removes userinfo (credentials or tokens) from URLs found in Git output.
+fn redact_url_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find("://") {
+        let (before, after_marker) = rest.split_at(idx + 3);
+        out.push_str(before);
+        let end = after_marker
+            .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>'))
+            .unwrap_or(after_marker.len());
+        let candidate = &after_marker[..end];
+        let slash = candidate.find('/').unwrap_or(candidate.len());
+        if let Some(at) = candidate[..slash].rfind('@') {
+            out.push_str("[redacted]");
+            out.push_str(&candidate[at..]);
+        } else {
+            out.push_str(candidate);
+        }
+        rest = &after_marker[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn scrub_sync_outcome(outcome: SyncOutcome) -> SyncOutcome {
+    match outcome {
+        SyncOutcome::Success { output } => SyncOutcome::Success { output: redact_url_credentials(&output) },
+        SyncOutcome::Conflicts { files, operation, output } => SyncOutcome::Conflicts { files, operation, output: redact_url_credentials(&output) },
+        SyncOutcome::Failed { output } => SyncOutcome::Failed { output: redact_url_credentials(&output) },
     }
 }
 
@@ -1147,7 +1329,7 @@ impl RepoStatus {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BranchInfo {
     pub name: String,
     pub sha: String,
@@ -1155,6 +1337,8 @@ pub struct BranchInfo {
     pub is_current: bool,
     pub is_remote: bool,
     pub track: String,
+    pub ahead: u32,
+    pub behind: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1713,6 +1897,14 @@ mod tests {
         }
     }
 
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn temp_repo() -> TempRepo {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!("patchwork-git-test-{}-{}-{}", std::process::id(), n, uuid::Uuid::new_v4()));
@@ -2001,5 +2193,196 @@ mod tests {
         assert_eq!(files[2].status(), DiffStatus::Renamed);
         assert_eq!(files[2].old_path.as_deref(), Some("old.txt"));
         assert_eq!(files[2].new_path.as_deref(), Some("renamed.txt"));
+    }
+
+    #[test]
+    fn parse_track_counts_handles_git_states() {
+        assert_eq!(parse_track_counts(""), (0, 0));
+        assert_eq!(parse_track_counts("[gone]"), (0, 0));
+        assert_eq!(parse_track_counts("ahead 3"), (3, 0));
+        assert_eq!(parse_track_counts("behind 2"), (0, 2));
+        assert_eq!(parse_track_counts("ahead 2, behind 1"), (2, 1));
+        assert_eq!(parse_track_counts("[ahead 12, behind 34]"), (12, 34));
+    }
+
+    #[test]
+    fn redact_url_credentials_in_git_output() {
+        assert_eq!(
+            redact_url_credentials("fatal: unable to access 'https://user:secret@example.com/a.git/': denied"),
+            "fatal: unable to access 'https://[redacted]@example.com/a.git/': denied"
+        );
+        assert_eq!(redact_url_credentials("To https://github.com/acme/app.git"), "To https://github.com/acme/app.git");
+        assert_eq!(redact_url_credentials("git@github.com:acme/app.git"), "git@github.com:acme/app.git");
+        assert_eq!(redact_url_credentials("https://onlytoken@example.com/x"), "https://[redacted]@example.com/x");
+    }
+
+    #[test]
+    fn branch_tracking_push_upstream_and_delete_remote_tracking() {
+        let repo = temp_repo();
+        write(&repo, "a.txt", "one\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("base", "", false).unwrap();
+
+        let origin = TempDir(std::env::temp_dir().join(format!("patchwork-origin-test-{}", uuid::Uuid::new_v4())));
+        let init = git_command().args(["init", "--bare"]).arg(&origin.0).output().expect("git init --bare");
+        assert!(init.status.success(), "{}", stderr(&init));
+        repo.git.add_remote("origin", origin.0.to_str().unwrap()).unwrap();
+
+        let pushed = repo.git.push_branch("main", true, false);
+        assert!(pushed.is_success(), "push_branch failed: {pushed:?}");
+        let main = repo.git.branches().unwrap().into_iter().find(|b| b.name == "main").unwrap();
+        assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((main.ahead, main.behind), (0, 0));
+
+        // Force-with-lease without changing upstream also works.
+        let forced = repo.git.push_branch("main", false, true);
+        assert!(forced.is_success(), "force push failed: {forced:?}");
+
+        write(&repo, "a.txt", "two\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("ahead commit", "", false).unwrap();
+        let main = repo.git.branches().unwrap().into_iter().find(|b| b.name == "main").unwrap();
+        assert_eq!((main.ahead, main.behind), (1, 0), "track: {}", main.track);
+
+        repo.git.create_branch("feature", None, false).unwrap();
+        let pushed = repo.git.push_branch("feature", true, false);
+        assert!(pushed.is_success(), "feature push failed: {pushed:?}");
+        let feature = repo.git.branches().unwrap().into_iter().find(|b| b.name == "feature").unwrap();
+        assert_eq!(feature.upstream.as_deref(), Some("origin/feature"));
+
+        repo.git.create_branch("tracker", None, false).unwrap();
+        repo.git.set_upstream("tracker", "origin/feature").unwrap();
+        let tracker = repo.git.branches().unwrap().into_iter().find(|b| b.name == "tracker").unwrap();
+        assert_eq!(tracker.upstream.as_deref(), Some("origin/feature"));
+
+        // Removing a remote-tracking branch leaves the local branch and remote branch alone.
+        repo.git.delete_remote_tracking_branch("origin/feature").unwrap();
+        let branches = repo.git.branches().unwrap();
+        assert!(!branches.iter().any(|b| b.name == "origin/feature"));
+        assert!(branches.iter().any(|b| b.name == "feature"));
+
+        assert!(repo.git.set_upstream("", "origin/main").is_err());
+        assert!(repo.git.set_upstream("main", "-bad").is_err());
+        assert!(repo.git.delete_remote_tracking_branch("feature").is_err());
+        assert!(repo.git.delete_remote_tracking_branch("-x/feature").is_err());
+        assert!(matches!(repo.git.push_branch("-x", true, false), SyncOutcome::Failed { .. }));
+    }
+
+    #[test]
+    fn stash_pop_sync_success_and_conflict_retains_stash() {
+        let repo = temp_repo();
+        write(&repo, "conflict.txt", "base\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("base", "", false).unwrap();
+
+        repo.git.create_branch("feature", None, true).unwrap();
+        write(&repo, "conflict.txt", "feature\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("feature change", "", false).unwrap();
+
+        repo.git.switch_branch("main").unwrap();
+        write(&repo, "conflict.txt", "main\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("main change", "", false).unwrap();
+
+        repo.git.switch_branch("feature").unwrap();
+        write(&repo, "conflict.txt", "stashed work\n");
+        assert!(repo.git.stash_push("conflicting stash", false).unwrap());
+        assert!(repo.git.status().unwrap().is_clean());
+
+        repo.git.switch_branch("main").unwrap();
+        let outcome = repo.git.stash_pop_sync(0);
+        match &outcome {
+            SyncOutcome::Conflicts { files, .. } => assert_eq!(files, &vec!["conflict.txt".to_string()]),
+            other => panic!("expected conflict, got {other:?}"),
+        }
+        let stashes = repo.git.stash_list().unwrap();
+        assert_eq!(stashes.len(), 1, "a failed pop must keep the stash");
+        assert!(stashes[0].message.contains("conflicting stash"));
+
+        // Clean the conflicted worktree, then pop on the branch the stash was based on.
+        repo.git.run(&["reset", "--hard", "HEAD"]).unwrap();
+        repo.git.switch_branch("feature").unwrap();
+        let outcome = repo.git.stash_pop_sync(0);
+        assert!(outcome.is_success(), "expected clean pop, got {outcome:?}");
+        assert!(repo.git.stash_list().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(repo.dir.join("conflict.txt")).unwrap(), "stashed work\n");
+    }
+
+    #[test]
+    fn log_search_filters_messages_authors_dates_and_refs() {
+        let repo = temp_repo();
+
+        // First commit is older; later commits are in chronological order so git's date limiting
+        // optimization behaves like it does for real repositories.
+        write(&repo, "a.txt", "1\n");
+        repo.git.stage_all().unwrap();
+        let old = git_command()
+            .arg("-C")
+            .arg(&repo.dir)
+            .args(["commit", "-m", "Old release notes"])
+            .env("GIT_AUTHOR_DATE", "2001-01-15T12:00:00+00:00")
+            .env("GIT_COMMITTER_DATE", "2001-01-15T12:00:00+00:00")
+            .output()
+            .unwrap();
+        assert!(old.status.success(), "{}", stderr(&old));
+
+        write(&repo, "a.txt", "2\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("Initial commit", "", false).unwrap();
+
+        let other = git_command()
+            .arg("-C")
+            .arg(&repo.dir)
+            .args(["commit", "--allow-empty", "-m", "Other change"])
+            .env("GIT_AUTHOR_NAME", "Other Author")
+            .env("GIT_AUTHOR_EMAIL", "other@patchwork.invalid")
+            .env("GIT_COMMITTER_NAME", "Other Author")
+            .env("GIT_COMMITTER_EMAIL", "other@patchwork.invalid")
+            .output()
+            .unwrap();
+        assert!(other.status.success(), "{}", stderr(&other));
+
+        write(&repo, "a.txt", "3\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("Recent fix", "", false).unwrap();
+
+        let all = repo.git.log_search(10, None, None, None, None, false).unwrap();
+        assert_eq!(all.len(), 4, "{:?}", all.iter().map(|c| &c.summary).collect::<Vec<_>>());
+
+        // Message search is case-insensitive and treats the query as literal text.
+        let matched = repo.git.log_search(10, None, None, None, Some("OLD release"), false).unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].summary, "Old release notes");
+
+        let by_author = repo.git.log_search(10, Some("Other Author"), None, None, None, false).unwrap();
+        assert_eq!(by_author.len(), 1);
+        assert_eq!(by_author[0].summary, "Other change");
+        assert_eq!(repo.git.log_search(10, Some("Nobody"), None, None, None, false).unwrap().len(), 0);
+
+        let recent = repo.git.log_search(10, None, Some("2002-01-01"), None, None, false).unwrap();
+        assert_eq!(recent.len(), 3);
+        assert!(recent.iter().all(|c| c.summary != "Old release notes"));
+        let old_only = repo.git.log_search(10, None, None, Some("2002-01-01"), None, false).unwrap();
+        assert_eq!(old_only.len(), 1);
+        assert_eq!(old_only[0].summary, "Old release notes");
+
+        // all_refs includes commits on other branches; the default scope follows HEAD only.
+        repo.git.create_branch("topic", None, true).unwrap();
+        write(&repo, "topic.txt", "x\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("Topic only work", "", false).unwrap();
+        repo.git.switch_branch("main").unwrap();
+        assert!(repo.git.log_search(10, None, None, None, Some("Topic only"), false).unwrap().is_empty());
+        let topic = repo.git.log_search(10, None, None, None, Some("Topic only"), true).unwrap();
+        assert_eq!(topic.len(), 1);
+        assert_eq!(topic[0].summary, "Topic only work");
+
+        assert_eq!(repo.git.log_search(1, None, None, None, None, false).unwrap().len(), 1);
+        assert!(repo.git.log_search(10, None, None, None, Some("bad\0pattern"), false).is_err());
+
+        let empty = temp_repo();
+        assert!(empty.git.log_search(10, None, None, None, None, false).unwrap().is_empty());
+        assert!(empty.git.log_search(10, None, None, None, None, true).unwrap().is_empty());
     }
 }

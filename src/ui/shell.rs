@@ -10,8 +10,8 @@ use crate::theme::Colors;
 use crate::ui::common::{self, hfill, icons, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::ui::{
-    actions, activity, compare, dashboard, editor, history, issues, local, login, modals, notifications, palette, ports, pulls,
-    remote, repos, search, settings, social, terminal, workspace,
+    actions, activity, branches, cloudflare, compare, dashboard, editor, git_history, history, issues, local, login, modals,
+    notifications, palette, ports, pulls, remote, repos, search, settings, social, stashes, templates, terminal, workspace,
 };
 use iced::widget::{button, container, opaque, row, stack, Column, Row, Space};
 use iced::{Alignment, Color, Length, Padding};
@@ -116,11 +116,17 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
         bar = bar.push(common::gap(4.0, 0.0));
     }
 
-    bar = bar.push(common::btn_icon(
+    bar = bar        .push(common::btn_icon(
         c,
         "command",
         Some("Commands"),
         Some(Message::Palette(PaletteMsg::Open)),
+        ButtonKind::Ghost,
+    ));
+    bar = bar.push(common::icon_btn(
+        c,
+        "help",
+        Some(Message::Command(crate::state::CommandId::OpenSettingsSection(crate::state::SettingsSection::Shortcuts))),
         ButtonKind::Ghost,
     ));
 
@@ -176,6 +182,7 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
     nav = nav.push(nav_item(app, "Notifications", "bell", Route::Notifications, Some(app.unread_notifications)));
     nav = nav.push(nav_item(app, "Search", "search", Route::Search, None));
     nav = nav.push(nav_item(app, "Repositories", "repo", Route::Repositories, None));
+    nav = nav.push(nav_item(app, "Templates", "archive", Route::Templates, None));
     nav = nav.push(nav_item(app, "Issues", "issue", Route::Issues, None));
     nav = nav.push(nav_item(app, "Pull requests", "pr", Route::Pulls, None));
     nav = nav.push(nav_item(app, "Actions", "workflow", Route::Actions, None));
@@ -197,12 +204,19 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
         );
     }
     nav = nav.push(nav_item(app, "Local changes", "commit", Route::Local, None));
-    nav = nav.push(nav_item(app, "History", "layers", Route::History, None));
+    nav = nav.push(nav_item(app, "Branches", "branch", Route::Branches, None));
+    nav = nav.push(nav_item(app, "Stashes", "layers", Route::Stashes, None));
+    nav = nav.push(nav_item(app, "History", "merge", Route::History, None));
+    nav = nav.push(nav_item(app, "Command history", "clock", Route::GitHistory, None));
     nav = nav.push(nav_item(app, "Compare", "git", Route::Compare, None));
     nav = nav.push(nav_item(app, "Workspace", "folder", Route::Workspace, None));
     nav = nav.push(nav_item(app, "Terminal", "terminal", Route::Terminal, None));
     nav = nav.push(nav_item(app, "Ports & tunnels", "globe", Route::Ports, None));
     nav = nav.push(nav_item(app, "Editor", "edit", Route::Editor, None));
+
+    nav = nav.push(common::gap(0.0, 10.0));
+    nav = nav.push(sidebar_label(c, "Cloudflare"));
+    nav = nav.push(nav_item(app, "Cloudflare", "cloud", Route::Cloudflare, None));
 
     let scroll = iced::widget::scrollable(nav)
         .style(move |_t, _s| style::scrollable_style(&cc))
@@ -341,6 +355,8 @@ fn screen<'a>(app: &'a App) -> El<'a> {
         Route::Notifications => notifications::view(app),
         Route::Search => search::view(app),
         Route::Repositories => repos::view(app),
+        Route::Templates => templates::view(app),
+        Route::Cloudflare => cloudflare::view(app),
         Route::RemoteRepo { .. } => match remote::overlay(app) {
             Some(overlay) => stack(vec![remote::view(app), overlay])
                 .width(Length::Fill)
@@ -353,6 +369,9 @@ fn screen<'a>(app: &'a App) -> El<'a> {
         Route::Actions => actions::view(app),
         Route::Gists | Route::Organizations | Route::Profile { .. } => social::view(app),
         Route::Local => local::view(app),
+        Route::Branches => branches::view(app),
+        Route::Stashes => stashes::view(app),
+        Route::GitHistory => git_history::view(app),
         Route::History => history::view(app),
         Route::Compare => compare::view(app),
         Route::Workspace => workspace::view(app),

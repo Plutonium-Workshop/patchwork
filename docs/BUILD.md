@@ -19,7 +19,7 @@ On a normal Windows machine install `rustup` with the default `stable-x86_64-pc-
 ```powershell
 cargo build            # debug build -> target\debug\patchwork.exe
 cargo run              # build and launch
-cargo test             # 72 unit tests
+cargo test             # 131 unit tests
 cargo build --release  # optimised build -> target\release\patchwork.exe
 ```
 

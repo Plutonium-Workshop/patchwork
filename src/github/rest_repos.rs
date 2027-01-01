@@ -314,4 +314,71 @@ impl GitHub {
     pub async fn languages(&self, owner: &str, repo: &str) -> Result<HashMap<String, u64>, ApiError> {
         self.get_json(&format!("{}/languages", repo_api(owner, repo)), &[]).await
     }
+
+    /// Creates a repository from a GitHub template repository using the official
+    /// `POST /repos/{template_owner}/{template_repo}/generate` endpoint.
+    pub async fn generate_repo_from_template(
+        &self,
+        template_owner: &str,
+        template_repo: &str,
+        owner: Option<&str>,
+        name: &str,
+        description: &str,
+        private: bool,
+        include_all_branches: bool,
+    ) -> Result<Repo, ApiError> {
+        let template_owner = template_owner.trim();
+        let template_repo = template_repo.trim();
+        let name = name.trim();
+        if template_owner.is_empty() || template_repo.is_empty() {
+            return Err(ApiError::other("Choose a template repository first."));
+        }
+        if name.is_empty() {
+            return Err(ApiError::other("Enter a name for the new repository."));
+        }
+        let body = template_generate_payload(owner, name, description, private, include_all_branches);
+        self.send_json(
+            Method::POST,
+            &format!("{}/generate", repo_api(template_owner, template_repo)),
+            Some(&body),
+        )
+        .await
+    }
+}
+
+/// Builds the JSON body for GitHub's generate-from-template endpoint.
+pub fn template_generate_payload(
+    owner: Option<&str>,
+    name: &str,
+    description: &str,
+    private: bool,
+    include_all_branches: bool,
+) -> Value {
+    let mut body = json!({
+        "name": name.trim(),
+        "description": description.trim(),
+        "private": private,
+        "include_all_branches": include_all_branches,
+    });
+    if let Some(owner) = owner.map(str::trim).filter(|o| !o.is_empty()) {
+        body["owner"] = json!(owner);
+    }
+    body
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn generate_payload_omits_empty_owner() {
+        let body = template_generate_payload(None, "  new-repo ", " desc ", true, false);
+        assert_eq!(body["name"], "new-repo");
+        assert_eq!(body["description"], "desc");
+        assert_eq!(body["private"], true);
+        assert_eq!(body["include_all_branches"], false);
+        assert!(body.get("owner").is_none());
+        let body2 = template_generate_payload(Some(" acme "), "new-repo", "", false, true);
+        assert_eq!(body2["owner"], "acme");
+    }
 }

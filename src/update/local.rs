@@ -38,6 +38,24 @@ fn sync_ok(label: &'static str, outcome: SyncOutcome) -> Message {
     Message::Local(LocalMsg::SyncDone { label: label.to_string(), result: Ok(outcome) })
 }
 
+/// Records a completed/failed local Git operation in the redacted command history.
+fn record_history_result(app: &App, command: &str, result: &Result<String, String>) {
+    if let Some(cur) = &app.local.current {
+        let (success, output) = match result {
+            Ok(msg) => (true, msg.as_str()),
+            Err(e) => (false, e.as_str()),
+        };
+        let _ = crate::git_history::record_command(&app.db, &cur.path, command, success, output);
+    }
+}
+
+/// Records a sync-style Git operation in the command history.
+fn record_history_sync(app: &App, command: &str, outcome: &SyncOutcome) {
+    if let Some(cur) = &app.local.current {
+        let _ = crate::git_history::record_sync(&app.db, &cur.path, command, outcome);
+    }
+}
+
 fn to_kind(strategy: PullStrategy) -> PullStrategyKind {
     match strategy {
         PullStrategy::Merge => PullStrategyKind::Merge,
@@ -129,12 +147,22 @@ impl App {
             }
             LocalMsg::OpenRepo(path) => {
                 let p = PathBuf::from(path);
+                if !p.is_dir() {
+                    self.toast_error(format!("Repository folder not found: {}. Use Locate to reconnect it or remove the entry.", p.display()));
+                    self.local.repo_list = self.db.local_list();
+                    return Task::none();
+                }
                 if self.local.current.as_ref().map(|r| &r.path) == Some(&p) {
                     return self.update_local(LocalMsg::Refresh);
                 }
                 self.open_local_repo(p, true)
             }
             LocalMsg::OpenRepoPath(p) => {
+                if !p.is_dir() {
+                    self.toast_error(format!("Repository folder not found: {}. Use Locate to reconnect it or remove the entry.", p.display()));
+                    self.local.repo_list = self.db.local_list();
+                    return Task::none();
+                }
                 if self.local.current.as_ref().map(|r| &r.path) == Some(&p) {
                     return self.update_local(LocalMsg::Refresh);
                 }
@@ -174,14 +202,24 @@ impl App {
                     move |r| Message::Local(LocalMsg::InitDone { path: path_buf.clone(), result: r.and_then(|x| x) }),
                 )
             }
-            LocalMsg::InitDone { path, result } => match result {
-                Ok(msg) => {
-                    self.toast_success(msg);
-                    self.open_local_repo(path, true)
+            LocalMsg::InitDone { path, result } => {
+                match &result {
+                    Ok(msg) => {
+                        let _ = crate::git_history::record_command(&self.db, &path, "Init repository", true, msg);
+                    }
+                    Err(e) => {
+                        let _ = crate::git_history::record_command(&self.db, &path, "Init repository", false, e);
+                    }
                 }
-                Err(e) => {
-                    self.toast_error(e);
-                    Task::none()
+                match result {
+                    Ok(msg) => {
+                        self.toast_success(msg);
+                        self.open_local_repo(path, true)
+                    }
+                    Err(e) => {
+                        self.toast_error(e);
+                        Task::none()
+                    }
                 }
             },
             LocalMsg::CloneDialog { url, name } => {
@@ -373,6 +411,12 @@ impl App {
             }
             LocalMsg::CommitDone(result) => {
                 self.local.committing = false;
+                let command = if self.local.amend { "Amend commit" } else { "Commit" };
+                let history_result = match &result {
+                    Ok(sha) => Ok(format!("Committed {}", short_sha(sha))),
+                    Err(e) => Err(e.clone()),
+                };
+                record_history_result(self, command, &history_result);
                 match result {
                     Ok(sha) => {
                         self.local.commit_summary.clear();
@@ -554,17 +598,35 @@ impl App {
                 let Some(cur) = self.local.current.clone() else {
                     return Task::none();
                 };
-                let msg = match self.local.status.ready() {
-                    Some(s) if s.operation != Some(crate::git::InProgress::Merge) && s.operation != Some(crate::git::InProgress::Rebase) => format!("WIP on {}", s.branch),
-                    _ => "WIP".to_string(),
+                let custom = self.local.stash_message.trim().to_string();
+                let include_untracked = self.local.stash_include_untracked;
+                let msg = if !custom.is_empty() {
+                    custom
+                } else {
+                    match self.local.status.ready() {
+                        Some(s) if s.operation != Some(crate::git::InProgress::Merge) && s.operation != Some(crate::git::InProgress::Rebase) => format!("WIP on {}", s.branch),
+                        _ => "WIP".to_string(),
+                    }
                 };
-                git_task(cur.path, move |g| g.stash_push(&msg, true).map(|pushed| if pushed { "Changes stashed.".to_string() } else { "Nothing to stash.".to_string() }).map_err(|e| e.to_string()), |r| op_done("Stash", r, true))
+                self.local.stash_message.clear();
+                git_task(
+                    cur.path,
+                    move |g| {
+                        g.stash_push(&msg, include_untracked)
+                            .map(|pushed| if pushed { "Changes stashed.".to_string() } else { "Nothing to stash.".to_string() })
+                            .map_err(|e| e.to_string())
+                    },
+                    |r| op_done("Stash changes", r, true),
+                )
             }
             LocalMsg::StashPop(i) => {
                 let Some(cur) = self.local.current.clone() else {
                     return Task::none();
                 };
-                git_task(cur.path, move |g| g.stash_pop(i).map(|_| "Stash popped.".to_string()).map_err(|e| e.to_string()), |r| op_done("Pop stash", r, true))
+                git_task(cur.path, move |g| Ok::<SyncOutcome, String>(g.stash_pop_sync(i)), |r| match r {
+                    Ok(outcome) => outcome_to_result("Pop stash", outcome),
+                    Err(e) => Message::Local(LocalMsg::SyncDone { label: "Pop stash".into(), result: Err(e) }),
+                })
             }
             LocalMsg::StashApply(i) => {
                 let Some(cur) = self.local.current.clone() else {
@@ -661,6 +723,7 @@ impl App {
                 self.local.busy = false;
                 self.local.committing = false;
                 self.local.publish_busy = false;
+                record_history_result(self, &label, &result);
                 match &result {
                     Ok(msg) => {
                         self.local.op_result = Some(Ok(format!("{label}: {msg}")));
@@ -680,6 +743,10 @@ impl App {
             LocalMsg::SyncDone { label, result } => {
                 self.local.busy = false;
                 self.local.publish_busy = false;
+                match &result {
+                    Ok(outcome) => record_history_sync(self, &label, outcome),
+                    Err(e) => record_history_result(self, &label, &Err(e.clone())),
+                }
                 match result {
                     Ok(outcome) => {
                         let msg = outcome.describe();
@@ -689,9 +756,13 @@ impl App {
                                 self.toast_success(format!("{label}: {}", first_line_short(&msg)));
                             }
                             SyncOutcome::Conflicts { files, .. } => {
-                                self.local.op_result = Some(Err(format!("{label}: conflicts in {} file(s)", files.len())));
-                                self.local.tab = LocalTab::Changes;
-                                self.toast(BadgeKind::Warning, format!("{label}: conflicts in {}. Resolve them in Changes, then continue.", files.join(", ")));
+                                self.local.op_result = Some(Err(format!("{label}: conflicts in {} file(s): {}", files.len(), files.join(", "))));
+                                let stay = matches!(self.route, Route::Stashes | Route::Branches);
+                                if !stay {
+                                    self.local.tab = LocalTab::Changes;
+                                }
+                                let where_to = if stay { "Review the conflict, resolve it in Local changes, then continue." } else { "Resolve them in Changes, then continue." };
+                                self.toast(BadgeKind::Warning, format!("{label}: conflicts in {}. {where_to}", files.join(", ")));
                             }
                             SyncOutcome::Failed { .. } => {
                                 self.local.op_result = Some(Err(format!("{label}: {msg}")));
@@ -706,6 +777,171 @@ impl App {
                 }
                 self.local_refresh()
             }
+            LocalMsg::BranchFilter(v) => {
+                self.local.branch_filter = v;
+                Task::none()
+            }
+            LocalMsg::SwitchRemoteBranch(name) => {
+                let Some(cur) = self.local.current.clone() else {
+                    self.toast(BadgeKind::Warning, "Open a local repository first.");
+                    return Task::none();
+                };
+                let n = name.trim().to_string();
+                if n.is_empty() {
+                    return Task::none();
+                }
+                let label = format!("Switched to {n}.");
+                git_task(cur.path, move |g| g.switch_remote_branch(&n).map(|_| label).map_err(|e| e.to_string()), |r| op_done("Switch remote branch", r, true))
+            }
+            LocalMsg::TrackDialog(branch) => {
+                let suggested = self
+                    .local
+                    .branches
+                    .ready()
+                    .and_then(|branches| {
+                        branches
+                            .iter()
+                            .find(|b| b.is_remote && b.name == branch)
+                            .or_else(|| branches.iter().find(|b| b.is_remote && (b.name == format!("origin/{branch}") || b.name.ends_with(&format!("/{branch}")))))
+                            .map(|b| b.name.clone())
+                    })
+                    .unwrap_or_default();
+                self.local.branch_track_for = Some(branch);
+                self.local.branch_track_value = suggested;
+                Task::none()
+            }
+            LocalMsg::TrackValue(v) => {
+                self.local.branch_track_value = v;
+                Task::none()
+            }
+            LocalMsg::CancelTrack => {
+                self.local.branch_track_for = None;
+                self.local.branch_track_value.clear();
+                Task::none()
+            }
+            LocalMsg::SaveUpstream => {
+                let Some(cur) = self.local.current.clone() else {
+                    return Task::none();
+                };
+                let Some(branch) = self.local.branch_track_for.clone() else {
+                    return Task::none();
+                };
+                let upstream = self.local.branch_track_value.trim().to_string();
+                if upstream.is_empty() {
+                    self.toast(BadgeKind::Warning, "Choose a remote branch to track.");
+                    return Task::none();
+                }
+                self.local.branch_track_for = None;
+                self.local.branch_track_value.clear();
+                let msg = format!("Branch {branch} now tracks {upstream}.");
+                git_task(cur.path, move |g| g.set_upstream(&branch, &upstream).map(|_| msg).map_err(|e| e.to_string()), |r| op_done("Set upstream", r, true))
+            }
+            LocalMsg::DeleteRemoteTracking(name) => {
+                self.confirm(
+                    &format!("Delete remote-tracking branch {name}?"),
+                    "This removes the local remote-tracking reference only. The branch on the remote server is not deleted; use Fetch to restore the reference.",
+                    "Delete reference",
+                    true,
+                    PendingAction::DeleteRemoteTrackingBranch { name },
+                );
+                Task::none()
+            }
+            LocalMsg::PushBranch(name) => {
+                let Some(cur) = self.local.current.clone() else {
+                    return Task::none();
+                };
+                let b = name.trim().to_string();
+                if b.is_empty() {
+                    return Task::none();
+                }
+                let has_upstream = self
+                    .local
+                    .branches
+                    .ready()
+                    .and_then(|list| list.iter().find(|info| !info.is_remote && info.name == b))
+                    .map(|info| info.upstream.is_some())
+                    .unwrap_or(false);
+                git_task(cur.path, move |g| Ok::<SyncOutcome, String>(g.push_branch(&b, !has_upstream, false)), |r| match r {
+                    Ok(outcome) => Message::Local(LocalMsg::SyncDone { label: "Push branch".into(), result: Ok(outcome) }),
+                    Err(e) => Message::Local(LocalMsg::SyncDone { label: "Push branch".into(), result: Err(e) }),
+                })
+            }
+            LocalMsg::CompareBranch { base, head } => {
+                let Some(cur) = self.local.current.clone() else {
+                    self.toast(BadgeKind::Warning, "Open a local repository first.");
+                    return Task::none();
+                };
+                self.compare.repo_path = Some(cur.path);
+                self.compare.base = base;
+                self.compare.head = head;
+                self.compare.loading = false;
+                self.navigate(Route::Compare)
+            }
+            LocalMsg::StashMessage(v) => {
+                self.local.stash_message = v;
+                Task::none()
+            }
+            LocalMsg::StashIncludeUntracked(b) => {
+                self.local.stash_include_untracked = b;
+                Task::none()
+            }
+            LocalMsg::RelocateRepo(old_path) => {
+                let old_for_dialog = old_path.clone();
+                let old_for_result = old_path.clone();
+                Task::perform(
+                    crate::update::run_blocking(move || {
+                        let mut dialog = rfd::FileDialog::new().set_title("Locate Git repository");
+                        if let Some(parent) = PathBuf::from(&old_for_dialog).parent() {
+                            if parent.is_dir() {
+                                dialog = dialog.set_directory(parent);
+                            }
+                        }
+                        let dir = dialog.pick_folder().ok_or_else(|| "No folder selected.".to_string())?;
+                        let root = crate::git::discover(&dir)
+                            .ok_or_else(|| format!("No Git repository found in {} or its parent folders.", dir.display()))?;
+                        Ok::<String, String>(root.to_string_lossy().into_owned())
+                    }),
+                    move |result| Message::Local(LocalMsg::RelocatePicked { old_path: old_for_result.clone(), result: result.and_then(|x| x) }),
+                )
+            }
+            LocalMsg::RelocatePicked { old_path, result } => match result {
+                Ok(new_path) => {
+                    let old_buf = PathBuf::from(&old_path);
+                    let new_buf = PathBuf::from(&new_path);
+                    if old_buf == new_buf {
+                        self.toast(BadgeKind::Info, "The repository is already at that location.");
+                        return Task::none();
+                    }
+                    let name = new_buf
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "repository".into());
+                    let _ = self.db.local_remove(&old_path);
+                    if let Err(e) = self.db.local_touch(&new_path, &name) {
+                        self.toast_error(e);
+                        return Task::none();
+                    }
+                    let was_current = self.local.current.as_ref().map(|r| r.path == old_buf).unwrap_or(false);
+                    if was_current {
+                        self.local.current = Some(LocalRepo { path: new_buf.clone(), name: name.clone() });
+                        self.terminal_ui.cwd = new_buf.clone();
+                        let _ = self.db.set_setting("last_local_repo", &new_path);
+                        self.history.loaded_for = None;
+                        self.compare.repo_path = None;
+                    }
+                    self.local.repo_list = self.db.local_list();
+                    self.toast_success(format!("Repository relocated to {new_path}."));
+                    if was_current {
+                        self.local_refresh()
+                    } else {
+                        Task::none()
+                    }
+                }
+                Err(e) => {
+                    self.toast_error(e);
+                    Task::none()
+                }
+            },
             LocalMsg::OpenInExplorer => {
                 if let Some(cur) = &self.local.current {
                     if let Err(e) = crate::util::open_path(&cur.path) {
@@ -769,7 +1005,7 @@ impl App {
         self.local.repo_list = self.db.local_list();
     }
 
-    /// Refreshes the active repository: status plus branch list.
+    /// Refreshes the active repository: status, branch list and stash list.
     pub(crate) fn local_refresh(&mut self) -> Task<Message> {
         let Some(cur) = self.local.current.clone() else {
             self.local.status = Load::Idle;
@@ -781,12 +1017,17 @@ impl App {
         if self.local.status.ready().is_none() {
             self.local.status = Load::Loading;
         }
+        if self.local.tab == LocalTab::Stashes && self.local.stashes.ready().is_none() {
+            self.local.stashes = Load::Loading;
+        }
         self.local.last_loaded = Some(cur.path.clone());
         let p1 = cur.path.clone();
         let p2 = cur.path.clone();
+        let p3 = cur.path.clone();
         Task::batch(vec![
             git_task(p1, |g| g.status().map_err(|e| e.to_string()), |r| Message::Local(LocalMsg::StatusLoaded(r))),
             git_task(p2, |g| g.branches().map_err(|e| e.to_string()), |r| Message::Local(LocalMsg::BranchesLoaded(r))),
+            git_task(p3, |g| g.stash_list().map_err(|e| e.to_string()), |r| Message::Local(LocalMsg::StashesLoaded(r))),
         ])
     }
 
@@ -852,6 +1093,61 @@ impl App {
     }
 
     // =====================================================================
+    // Git command history
+    // =====================================================================
+
+    pub(crate) fn update_git_history(&mut self, msg: GitHistoryMsg) -> Task<Message> {
+        match msg {
+            GitHistoryMsg::Refresh => {
+                let entries = self.db.git_history_list(500, &self.git_history.query, self.git_history.filter.key());
+                if let Some(selected) = self.git_history.selected {
+                    if !entries.iter().any(|e| e.id == selected) {
+                        self.git_history.selected = None;
+                    }
+                }
+                self.git_history.entries = Load::Ready(entries);
+                self.git_history.loaded = true;
+                Task::none()
+            }
+            GitHistoryMsg::Query(v) => {
+                self.git_history.query = v;
+                Task::none()
+            }
+            GitHistoryMsg::Search => self.update_git_history(GitHistoryMsg::Refresh),
+            GitHistoryMsg::SetFilter(f) => {
+                self.git_history.filter = f;
+                self.update_git_history(GitHistoryMsg::Refresh)
+            }
+            GitHistoryMsg::Select(id) => {
+                self.git_history.selected = Some(id);
+                Task::none()
+            }
+            GitHistoryMsg::Clear => {
+                self.confirm(
+                    "Clear Git command history?",
+                    "All recorded Patchwork Git operations are removed from the local history. Repository files and Git data are not affected.",
+                    "Clear history",
+                    true,
+                    PendingAction::ClearGitHistory,
+                );
+                Task::none()
+            }
+            GitHistoryMsg::Cleared(result) => {
+                match result {
+                    Ok(()) => {
+                        self.toast_success("Git command history cleared.");
+                        self.update_git_history(GitHistoryMsg::Refresh)
+                    }
+                    Err(e) => {
+                        self.toast_error(e);
+                        Task::none()
+                    }
+                }
+            }
+        }
+    }
+
+    // =====================================================================
     // History (commit graph)
     // =====================================================================
 
@@ -864,12 +1160,38 @@ impl App {
                     return Task::none();
                 };
                 self.history.repo_path = Some(path.clone());
-                if self.history.commits.ready().is_none() {
+                let text = self.history.filter.trim().to_string();
+                let author = self.history.author_filter.trim().to_string();
+                let since = self.history.date_from.trim().to_string();
+                let until = self.history.date_to.trim().to_string();
+                let all_refs = self.history.all_refs;
+                let has_search = !text.is_empty() || !author.is_empty() || !since.is_empty() || !until.is_empty();
+                self.history.search_active = has_search;
+                if has_search {
+                    self.history.commits = Load::Loading;
+                    self.history.graph.clear();
+                    self.history.selected = None;
+                    self.history.detail = None;
+                } else if self.history.commits.ready().is_none() {
                     self.history.commits = Load::Loading;
                 }
                 let limit = self.history.limit.max(50);
                 let p2 = path.clone();
-                git_task(path, move |g| g.log(limit, true).map_err(|e| e.to_string()), move |r| Message::History(HistoryMsg::Loaded { path: p2, result: r }))
+                git_task(
+                    path,
+                    move |g| {
+                        if has_search {
+                            let author = if author.is_empty() { None } else { Some(author.as_str()) };
+                            let since = if since.is_empty() { None } else { Some(since.as_str()) };
+                            let until = if until.is_empty() { None } else { Some(until.as_str()) };
+                            let text = if text.is_empty() { None } else { Some(text.as_str()) };
+                            g.log_search(limit, author, since, until, text, all_refs).map_err(|e| e.to_string())
+                        } else {
+                            g.log(limit, all_refs).map_err(|e| e.to_string())
+                        }
+                    },
+                    move |r| Message::History(HistoryMsg::Loaded { path: p2, result: r }),
+                )
             }
             HistoryMsg::Loaded { path, result } => {
                 let current = self.history_repo();
@@ -944,6 +1266,37 @@ impl App {
             HistoryMsg::Filter(v) => {
                 self.history.filter = v;
                 Task::none()
+            }
+            HistoryMsg::AuthorFilter(v) => {
+                self.history.author_filter = v;
+                Task::none()
+            }
+            HistoryMsg::DateFrom(v) => {
+                self.history.date_from = v;
+                Task::none()
+            }
+            HistoryMsg::DateTo(v) => {
+                self.history.date_to = v;
+                Task::none()
+            }
+            HistoryMsg::AllRefs(b) => {
+                self.history.all_refs = b;
+                Task::none()
+            }
+            HistoryMsg::Search => {
+                self.history.commits = Load::Loading;
+                self.history.graph.clear();
+                self.history.selected = None;
+                self.history.detail = None;
+                self.update_history(HistoryMsg::Load)
+            }
+            HistoryMsg::ClearSearch => {
+                self.history.filter.clear();
+                self.history.author_filter.clear();
+                self.history.date_from.clear();
+                self.history.date_to.clear();
+                self.history.all_refs = true;
+                self.update_history(HistoryMsg::Search)
             }
             HistoryMsg::SelectFile(i) => {
                 if let Some(Load::Ready(d)) = self.history.detail.as_mut() {

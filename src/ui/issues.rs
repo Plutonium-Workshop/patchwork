@@ -321,6 +321,7 @@ fn detail<'a>(app: &'a App, iv: &'a IssueViewState, data: &'a IssueDetailData) -
     for u in &issue.assignees {
         asg_row = asg_row.push(avatar(c, &u.login, 20.0));
         asg_row = asg_row.push(body(c, u.login.clone()));
+        asg_row = asg_row.push(btn_sm(c, "Remove", Some(Message::Issue(IssueMsg::RemoveAssignee(u.login.clone()))), ButtonKind::Ghost));
     }
     asg_row = asg_row.push(hfill())
         .push(btn_sm(c, "Assign me", Some(Message::Issue(IssueMsg::AssignSelf)), ButtonKind::Secondary));

@@ -13,6 +13,7 @@ use iced::Task;
 use std::time::{Duration, Instant};
 
 pub(crate) mod auth;
+pub(crate) mod cloudflare;
 pub(crate) mod editor;
 pub(crate) mod github_a;
 pub(crate) mod github_b;
@@ -20,6 +21,7 @@ pub(crate) mod local;
 pub(crate) mod misc;
 pub(crate) mod ports;
 pub(crate) mod self_update;
+pub(crate) mod templates;
 
 /// Runs a blocking closure (git, file I/O) on tokio's blocking thread pool.
 pub(crate) async fn run_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -179,6 +181,7 @@ impl App {
         match event {
             window::Event::CloseRequested => {
                 self.save_settings();
+                crate::clone::cancel();
                 self.terminal_ui.focused = false;
                 if let Some(id) = self.window_id {
                     return window::close(id);
@@ -187,6 +190,7 @@ impl App {
             }
             window::Event::Closed => {
                 self.save_settings();
+                crate::clone::cancel();
                 self.terminals.close_all();
                 // Never leave dev servers or public tunnels running invisibly after exit.
                 self.ports.shutdown_all();
@@ -331,51 +335,15 @@ impl App {
             }
         }
 
-        let actions: [(&str, CommandId); 13] = [
-            ("open_palette", CommandId::OpenPalette),
-            ("toggle_sidebar", CommandId::ToggleSidebar),
-            ("open_settings", CommandId::Navigate(Route::Settings)),
-            ("refresh", CommandId::Refresh),
-            ("new_terminal", CommandId::NewTerminal),
-            ("go_dashboard", CommandId::Navigate(Route::Dashboard)),
-            ("go_local", CommandId::Navigate(Route::Local)),
-            ("go_history", CommandId::Navigate(Route::History)),
-            ("go_repositories", CommandId::Navigate(Route::Repositories)),
-            ("go_issues", CommandId::Navigate(Route::Issues)),
-            ("go_pulls", CommandId::Navigate(Route::Pulls)),
-            ("go_notifications", CommandId::Navigate(Route::Notifications)),
-            ("command_line", CommandId::TerminalInRepo),
-        ];
-        for (action, command) in actions {
-            let _ = shortcut_description(action);
-            if (ctrl || alt) && binding_hit(&self.settings, action, &name, ctrl, shift, alt) {
-                // Require Ctrl or Alt so plain typing in text fields is never swallowed.
-                return self.handle_command(command);
-            }
-        }
-        // If the user removed a default binding from the map, fall back to defaults for the core ones.
-        for (action, binding) in DEFAULT_SHORTCUTS {
-            if self.settings.shortcuts.contains_key(*action) {
-                continue;
-            }
-            if let Some(b) = Binding::parse(binding) {
-                if b.matches(&name, ctrl, shift, alt) && (ctrl || alt) {
-                    let cmd = match *action {
-                        "open_palette" => CommandId::OpenPalette,
-                        "toggle_sidebar" => CommandId::ToggleSidebar,
-                        "open_settings" => CommandId::Navigate(Route::Settings),
-                        "new_terminal" => CommandId::NewTerminal,
-                        "go_dashboard" => CommandId::Navigate(Route::Dashboard),
-                        "go_local" => CommandId::Navigate(Route::Local),
-                        "go_history" => CommandId::Navigate(Route::History),
-                        "go_repositories" => CommandId::Navigate(Route::Repositories),
-                        "go_issues" => CommandId::Navigate(Route::Issues),
-                        "go_pulls" => CommandId::Navigate(Route::Pulls),
-                        "go_notifications" => CommandId::Navigate(Route::Notifications),
-                        "command_line" => CommandId::TerminalInRepo,
-                        _ => continue,
-                    };
-                    return self.handle_command(cmd);
+        if ctrl || alt {
+            for (action, _) in DEFAULT_SHORTCUTS {
+                if matches!(*action, "save_file" | "find_in_file") {
+                    continue;
+                }
+                if binding_hit(&self.settings, action, &name, ctrl, shift, alt) {
+                    if let Some(command) = shortcut_command(action) {
+                        return self.handle_command(command);
+                    }
                 }
             }
         }
@@ -532,7 +500,9 @@ impl App {
             CommandId::LocalPull => self.update_local(LocalMsg::Pull),
             CommandId::LocalPush => self.update_local(LocalMsg::Push),
             CommandId::LocalPublish => self.update_local(LocalMsg::PublishBranch),
+            CommandId::LocalCommit => self.update_local(LocalMsg::Commit),
             CommandId::LocalRefresh => self.update_local(LocalMsg::Refresh),
+            CommandId::OpenRepository => self.update_local(LocalMsg::AddExisting),
             CommandId::NewBranchDialog => self.update_local(LocalMsg::NewBranchDialog),
             CommandId::NewWorkspaceDialog => self.update_workspace(WorkspaceMsg::New),
             CommandId::AddCurrentRepoToWorkspace => {
@@ -689,5 +659,38 @@ pub(crate) fn format_binding(ctrl: bool, shift: bool, alt: bool, key: &str) -> S
 
 pub(crate) fn binding_hit(settings: &crate::config::Settings, action: &str, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
     settings.binding(action).map(|b| b.matches(key, ctrl, shift, alt)).unwrap_or(false)
+}
+
+/// Maps a shortcut action id to the command it runs. Returns `None` for actions handled elsewhere
+/// (editor-local bindings) or unknown custom action ids.
+pub(crate) fn shortcut_command(action: &str) -> Option<CommandId> {
+    Some(match action {
+        "open_palette" => CommandId::OpenPalette,
+        "show_shortcuts" => CommandId::OpenSettingsSection(SettingsSection::Shortcuts),
+        "toggle_sidebar" => CommandId::ToggleSidebar,
+        "open_settings" => CommandId::Navigate(Route::Settings),
+        "refresh" => CommandId::Refresh,
+        "refresh_repo" => CommandId::LocalRefresh,
+        "open_repository" => CommandId::OpenRepository,
+        "new_terminal" => CommandId::NewTerminal,
+        "go_dashboard" => CommandId::Navigate(Route::Dashboard),
+        "go_local" => CommandId::Navigate(Route::Local),
+        "go_branches" => CommandId::Navigate(Route::Branches),
+        "go_stashes" => CommandId::Navigate(Route::Stashes),
+        "go_history" => CommandId::Navigate(Route::History),
+        "go_repositories" => CommandId::Navigate(Route::Repositories),
+        "go_templates" => CommandId::Navigate(Route::Templates),
+        "go_issues" => CommandId::Navigate(Route::Issues),
+        "go_pulls" => CommandId::Navigate(Route::Pulls),
+        "go_notifications" => CommandId::Navigate(Route::Notifications),
+        "go_cloudflare" => CommandId::Navigate(Route::Cloudflare),
+        "local_commit" => CommandId::LocalCommit,
+        "local_fetch" => CommandId::LocalFetch,
+        "local_pull" => CommandId::LocalPull,
+        "local_push" => CommandId::LocalPush,
+        "new_branch" => CommandId::NewBranchDialog,
+        "command_line" => CommandId::TerminalInRepo,
+        _ => return None,
+    })
 }
 

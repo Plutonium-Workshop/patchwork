@@ -238,6 +238,14 @@ pub struct Issue {
 }
 
 impl Issue {
+    /// Search API results include PR merge state inside `pull_request`; null `merged_at` means not merged.
+    pub fn is_merged_pr(&self) -> bool {
+        self.pull_request
+            .as_ref()
+            .and_then(|p| p.get("merged_at"))
+            .map(|v| !v.is_null())
+            .unwrap_or(false)
+    }
     /// Derives "owner/repo" from `repository_url` or `html_url`.
     pub fn repo_full_name(&self) -> Option<String> {
         if let Some(r) = &self.repository {
@@ -808,6 +816,13 @@ impl Release {
     pub fn title(&self) -> &str {
         self.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&self.tag_name)
     }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GeneratedReleaseNotes {
+    pub name: String,
+    pub body: String,
 }
 
 // ---------- Notifications ----------

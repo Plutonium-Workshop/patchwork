@@ -24,6 +24,25 @@ fn image_mime(path: &str) -> Option<&'static str> {
     }
 }
 
+/// Release assets are buffered in memory for upload/download; keep a conservative cap.
+const MAX_RELEASE_ASSET_BYTES: u64 = 500 * 1024 * 1024;
+
+fn asset_content_type(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "zip" => "application/zip",
+        "gz" | "tgz" => "application/gzip",
+        "exe" | "msi" => "application/octet-stream",
+        "txt" | "md" => "text/plain",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "svg" => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+}
+
 fn looks_binary(data: &[u8]) -> bool {
     data.iter().take(8000).any(|b| *b == 0)
 }
@@ -971,14 +990,16 @@ impl App {
                     id: None,
                     tag,
                     target: self.remote.current_ref.clone().unwrap_or_else(|| "main".into()),
+                    previous_tag: String::new(),
                     name: String::new(),
                     body: String::new(),
                     draft: false,
                     prerelease: false,
+                    generating_notes: false,
                     busy: false,
                     error: None,
                 }));
-                Task::none()
+                self.ensure_release_choices()
             }
             RemoteMsg::EditRelease(id) => {
                 if let Some(rel) = self.remote.releases.ready().and_then(|r| r.iter().find(|r| r.id == id)).cloned() {
@@ -988,20 +1009,141 @@ impl App {
                         id: Some(rel.id),
                         tag: rel.tag_name.clone(),
                         target: rel.target_commitish.clone(),
+                        previous_tag: String::new(),
                         name: rel.name.clone().unwrap_or_default(),
                         body: rel.body.clone().unwrap_or_default(),
                         draft: rel.draft,
                         prerelease: rel.prerelease,
+                        generating_notes: false,
                         busy: false,
                         error: None,
                     }));
+                    self.ensure_release_choices()
+                } else {
+                    Task::none()
                 }
-                Task::none()
             }
             RemoteMsg::DeleteRelease(id) => {
                 let (owner, repo) = (self.remote.owner.clone(), self.remote.name.clone());
                 self.confirm("Delete this release?", "The release and its attached assets are removed. The git tag is kept.", "Delete release", true, PendingAction::DeleteRelease { owner, repo, id });
                 Task::none()
+            }
+            RemoteMsg::UploadReleaseAsset(release_id) => {
+                let Some(gh) = self.api_client() else {
+                    self.toast(BadgeKind::Warning, "Sign in to upload release assets.");
+                    return Task::none();
+                };
+                if self.remote.release_action_busy {
+                    return Task::none();
+                }
+                self.remote.release_action_busy = true;
+                let (owner, repo) = (self.remote.owner.clone(), self.remote.name.clone());
+                Task::perform(
+                    async move {
+                        let (name, mime, data) = crate::update::run_blocking(move || {
+                            let path = rfd::FileDialog::new()
+                                .set_title("Choose a file to upload as a release asset")
+                                .pick_file()
+                                .ok_or_else(|| "No file selected.".to_string())?;
+                            let meta = std::fs::metadata(&path).map_err(|e| format!("Could not read file: {e}"))?;
+                            if meta.len() > MAX_RELEASE_ASSET_BYTES {
+                                return Err("File is larger than 500 MiB. Upload larger assets on GitHub.".to_string());
+                            }
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .ok_or_else(|| "The selected file has no name.".to_string())?;
+                            let mime = asset_content_type(&name);
+                            let data = std::fs::read(&path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+                            Ok::<(String, String, Vec<u8>), String>((name, mime.to_string(), data))
+                        })
+                        .await??;
+                        gh.upload_release_asset(&owner, &repo, release_id, &name, &mime, data)
+                            .await
+                            .map(|asset| format!("Uploaded asset {}.", asset.name))
+                            .map_err(|e| e.user_message())
+                    },
+                    |r| Message::Remote(RemoteMsg::ReleaseAssetActionDone(r)),
+                )
+            }
+            RemoteMsg::DeleteReleaseAsset { asset_id, .. } => {
+                let (owner, repo) = (self.remote.owner.clone(), self.remote.name.clone());
+                self.confirm(
+                    "Delete release asset?",
+                    "The attached asset is permanently removed from this release. This cannot be undone.",
+                    "Delete asset",
+                    true,
+                    PendingAction::DeleteReleaseAsset { owner, repo, asset_id },
+                );
+                Task::none()
+            }
+            RemoteMsg::DownloadReleaseAsset { url, name } => {
+                let Some(gh) = self.api_client() else {
+                    self.toast(BadgeKind::Warning, "Sign in to download release assets.");
+                    return Task::none();
+                };
+                if self.remote.release_action_busy {
+                    return Task::none();
+                }
+                let asset_size = self
+                    .remote
+                    .releases
+                    .ready()
+                    .and_then(|releases| {
+                        releases
+                            .iter()
+                            .flat_map(|r| r.assets.iter())
+                            .find(|a| a.url == url || a.browser_download_url == url)
+                            .map(|a| a.size)
+                    });
+                if let Some(size) = asset_size {
+                    if size > MAX_RELEASE_ASSET_BYTES {
+                        self.toast_error(format!(
+                            "{name} is {} and is larger than the 500 MiB in-app download limit. Download it from GitHub instead.",
+                            crate::util::format_bytes(size)
+                        ));
+                        return Task::none();
+                    }
+                }
+                self.remote.release_action_busy = true;
+                Task::perform(
+                    async move {
+                        let dialog_name = name.clone();
+                        let target = crate::update::run_blocking(move || {
+                            let mut dialog = rfd::FileDialog::new().set_title(format!("Save {dialog_name}")).set_file_name(&dialog_name);
+                            if let Ok(profile) = std::env::var("USERPROFILE") {
+                                let downloads = std::path::PathBuf::from(profile).join("Downloads");
+                                if downloads.is_dir() {
+                                    dialog = dialog.set_directory(downloads);
+                                }
+                            }
+                            dialog.save_file().ok_or_else(|| "Download cancelled.".to_string())
+                        })
+                        .await??;
+                        let bytes = gh.download_release_asset(&url).await.map_err(|e| e.user_message())?;
+                        let target_display = target.display().to_string();
+                        crate::update::run_blocking(move || {
+                            std::fs::write(&target, &bytes).map_err(|e| format!("Could not save the asset: {e}"))
+                        })
+                        .await??;
+                        Ok::<String, String>(format!("Downloaded {name} to {target_display}."))
+                    },
+                    |r| Message::Remote(RemoteMsg::ReleaseAssetActionDone(r)),
+                )
+            }
+            RemoteMsg::ReleaseAssetActionDone(result) => {
+                self.remote.release_action_busy = false;
+                match result {
+                    Ok(msg) => self.toast_success(msg),
+                    Err(e) if e == "Download cancelled." => self.toast(BadgeKind::Info, e),
+                    Err(e) => self.toast_error(e),
+                }
+                if matches!(self.route, Route::RemoteRepo { .. }) && self.remote.tab == RemoteTab::Releases {
+                    self.remote.releases = Load::Loading;
+                    self.remote_load_tab()
+                } else {
+                    Task::none()
+                }
             }
             RemoteMsg::NewLabel => {
                 self.open_modal(Modal::Label(LabelForm {
@@ -1355,6 +1497,32 @@ impl App {
     }
 
     /// Loads the data for whichever remote tab is currently selected.
+    fn ensure_release_choices(&mut self) -> Task<Message> {
+        let Some(gh) = self.api_client() else {
+            return Task::none();
+        };
+        let (owner, repo) = (self.remote.owner.clone(), self.remote.name.clone());
+        let mut tasks = Vec::new();
+        if self.remote.tags.ready().is_none() && !self.remote.tags.is_loading() {
+            self.remote.tags = Load::Loading;
+            let gh2 = gh.clone();
+            let (o, r) = (owner.clone(), repo.clone());
+            tasks.push(Task::perform(async move { gh2.tags(&o, &r).await.map_err(|e| e.user_message()) }, |r| Message::Remote(RemoteMsg::TagsLoaded(r))));
+        }
+        if self.remote.branches.ready().is_none() && !self.remote.branches.is_loading() {
+            self.remote.branches = Load::Loading;
+            let gh2 = gh.clone();
+            let (o, r) = (owner.clone(), repo.clone());
+            tasks.push(Task::perform(async move { gh2.branches(&o, &r).await.map_err(|e| e.user_message()) }, |r| Message::Remote(RemoteMsg::BranchesLoaded(r))));
+        }
+        if self.remote.releases.ready().is_none() && !self.remote.releases.is_loading() {
+            self.remote.releases = Load::Loading;
+            let (o, r) = (owner, repo);
+            tasks.push(Task::perform(async move { gh.releases(&o, &r).await.map_err(|e| e.user_message()) }, |r| Message::Remote(RemoteMsg::ReleasesLoaded(r))));
+        }
+        Task::batch(tasks)
+    }
+
     pub(crate) fn remote_load_tab(&mut self) -> Task<Message> {
         let Some(gh) = self.api_client() else {
             return Task::none();
@@ -1702,6 +1870,22 @@ impl App {
                     return Task::none();
                 }
                 self.issue_add_assignees(users)
+            }
+            IssueMsg::RemoveAssignee(login) => {
+                let Some(iv) = self.issue_view.as_ref() else {
+                    return Task::none();
+                };
+                let Some(d) = iv.detail.ready() else {
+                    return Task::none();
+                };
+                let names: Vec<String> = d
+                    .issue
+                    .assignees
+                    .iter()
+                    .map(|u| u.login.clone())
+                    .filter(|n| !n.eq_ignore_ascii_case(&login))
+                    .collect();
+                self.issue_patch(json!({ "assignees": names }), Some("Assignee removed."))
             }
             IssueMsg::ClearAssignees => self.issue_patch(json!({ "assignees": [] }), Some("Assignees cleared.")),
             IssueMsg::SetMilestone(number) => {

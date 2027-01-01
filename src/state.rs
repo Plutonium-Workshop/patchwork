@@ -2,8 +2,15 @@
 //! modules can share them without circular dependencies.
 
 use crate::auth::Secret;
+use crate::cloudflare::{
+    AnalyticsRange, CloudflareAccount, CloudflareClient, CloudflareTunnel, CloudflareZone, DnsRecord,
+    PagesDeployment, PagesProject, WorkerDeployment, WorkerScript,
+};
 use crate::config::{AccentChoice, MergeMethod, Settings, ThemeChoice};
-use crate::db::{AccountRow, LocalRepoRow, RecentRepo, Workspace, WorkspaceRepo};
+use crate::db::{
+    AccountRow, CloudflareCredentialRow, GitCommandRow, LocalRepoRow, LocalTemplateRow, RecentRepo,
+    Workspace, WorkspaceRepo,
+};
 use crate::git::{BranchInfo, CommitNode, FileDiff, InProgress, RemoteInfo, RepoStatus, StashEntry, TagInfo};
 use crate::github::types::*;
 use crate::github::RateInfo;
@@ -67,6 +74,7 @@ pub enum Route {
     Notifications,
     Search,
     Repositories,
+    Templates,
     RemoteRepo { owner: String, name: String },
     Issues,
     Pulls,
@@ -75,12 +83,16 @@ pub enum Route {
     Organizations,
     Profile { login: String },
     Local,
+    Branches,
+    Stashes,
+    GitHistory,
     History,
     Compare,
     Workspace,
     Terminal,
     Editor,
     Ports,
+    Cloudflare,
     Settings,
 }
 
@@ -92,6 +104,7 @@ impl Route {
             Route::Notifications => "Notifications".into(),
             Route::Search => "Search".into(),
             Route::Repositories => "Repositories".into(),
+            Route::Templates => "Templates".into(),
             Route::RemoteRepo { owner, name } => format!("{owner}/{name}"),
             Route::Issues => "Issues".into(),
             Route::Pulls => "Pull requests".into(),
@@ -100,12 +113,16 @@ impl Route {
             Route::Organizations => "Organizations".into(),
             Route::Profile { login } => format!("@{login}"),
             Route::Local => "Local changes".into(),
+            Route::Branches => "Branches".into(),
+            Route::Stashes => "Stashes".into(),
+            Route::GitHistory => "Git command history".into(),
             Route::History => "History".into(),
             Route::Compare => "Compare".into(),
             Route::Workspace => "Workspace".into(),
             Route::Terminal => "Terminal".into(),
             Route::Editor => "Editor".into(),
             Route::Ports => "Ports & tunnels".into(),
+            Route::Cloudflare => "Cloudflare".into(),
             Route::Settings => "Settings".into(),
         }
     }
@@ -118,6 +135,7 @@ impl Route {
             Route::Notifications => "notifications".into(),
             Route::Search => "search".into(),
             Route::Repositories => "repositories".into(),
+            Route::Templates => "templates".into(),
             Route::RemoteRepo { owner, name } => format!("repo:{owner}/{name}"),
             Route::Issues => "issues".into(),
             Route::Pulls => "pulls".into(),
@@ -126,12 +144,16 @@ impl Route {
             Route::Organizations => "organizations".into(),
             Route::Profile { login } => format!("profile:{login}"),
             Route::Local => "local".into(),
+            Route::Branches => "branches".into(),
+            Route::Stashes => "stashes".into(),
+            Route::GitHistory => "git_history".into(),
             Route::History => "history".into(),
             Route::Compare => "compare".into(),
             Route::Workspace => "workspace".into(),
             Route::Terminal => "terminal".into(),
             Route::Editor => "editor".into(),
             Route::Ports => "ports".into(),
+            Route::Cloudflare => "cloudflare".into(),
             Route::Settings => "settings".into(),
         }
     }
@@ -151,18 +173,23 @@ impl Route {
             "notifications" => Route::Notifications,
             "search" => Route::Search,
             "repositories" => Route::Repositories,
+            "templates" => Route::Templates,
             "issues" => Route::Issues,
             "pulls" => Route::Pulls,
             "actions" => Route::Actions,
             "gists" => Route::Gists,
             "organizations" => Route::Organizations,
             "local" => Route::Local,
+            "branches" => Route::Branches,
+            "stashes" => Route::Stashes,
+            "git_history" => Route::GitHistory,
             "history" => Route::History,
             "compare" => Route::Compare,
             "workspace" => Route::Workspace,
             "terminal" => Route::Terminal,
             "editor" => Route::Editor,
             "ports" => Route::Ports,
+            "cloudflare" => Route::Cloudflare,
             "settings" => Route::Settings,
             _ => return None,
         })
@@ -214,6 +241,15 @@ pub enum PendingAction {
     RemoveWorkspaceRepo { workspace_id: i64, path: String },
     RemoveLocalRepo { path: String },
     DeleteStash { index: usize },
+    DeleteRemoteTrackingBranch { name: String },
+    DeleteReleaseAsset { owner: String, repo: String, asset_id: i64 },
+    DeleteLocalTemplate { id: i64 },
+    ClearGitHistory,
+    DisconnectCloudflare { id: i64, label: String },
+    DeleteDnsRecord { zone_id: String, record_id: String, name: String },
+    DeleteCloudflareWorker { account_id: String, name: String },
+    DeleteCloudflarePagesProject { account_id: String, name: String },
+    DeleteCloudflareTunnel { account_id: String, tunnel_id: String, name: String },
     DeleteRemote { name: String },
     DeleteLocalTag { name: String },
     Logout { id: i64, login: String },
@@ -330,12 +366,25 @@ pub struct ReleaseForm {
     pub id: Option<i64>,
     pub tag: String,
     pub target: String,
+    pub previous_tag: String,
     pub name: String,
     pub body: String,
     pub draft: bool,
     pub prerelease: bool,
+    pub generating_notes: bool,
     pub busy: bool,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CloneUiState {
+    pub pending: bool,
+    pub running: bool,
+    pub url: String,
+    pub destination: String,
+    pub stage: String,
+    pub detail: String,
+    pub percent: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -476,6 +525,9 @@ pub enum ModalMsg {
     WorkspaceSubmit,
     ReleaseTag(String),
     ReleaseTarget(String),
+    ReleasePreviousTag(String),
+    ReleaseGenerateNotes,
+    ReleaseNotesGenerated(Result<GeneratedReleaseNotes, String>),
     ReleaseName(String),
     ReleaseBody(String),
     ReleaseDraft(bool),
@@ -521,6 +573,8 @@ pub enum ModalMsg {
     CreateIssueDone(Result<(String, String, u64), String>),
     CreatePullDone(Result<(String, String, u64), String>),
     CloneDone(Result<String, String>),
+    CloneStarted(Result<(), String>),
+    CloneCancelled,
     BranchDone { result: Result<String, String>, remote: bool },
     ReleaseDone(Result<String, String>),
     AdminDone(Result<String, String>),
@@ -641,7 +695,9 @@ pub enum CommandId {
     LocalPull,
     LocalPush,
     LocalPublish,
+    LocalCommit,
     LocalRefresh,
+    OpenRepository,
     NewBranchDialog,
     NewWorkspaceDialog,
     AddCurrentRepoToWorkspace,
@@ -971,6 +1027,7 @@ pub struct RemoteRepoState {
     pub pulls: Load<Vec<PullRequest>>,
     pub pulls_state: String,
     pub releases: Load<Vec<Release>>,
+    pub release_action_busy: bool,
     pub projects: Load<Vec<ProjectV2>>,
     pub collaborators: Load<Vec<Collaborator>>,
     pub webhooks: Load<Vec<Webhook>>,
@@ -1021,6 +1078,10 @@ pub enum RemoteMsg {
     PullsLoaded(Result<Vec<PullRequest>, String>),
     SetPullsState(String),
     ReleasesLoaded(Result<Vec<Release>, String>),
+    UploadReleaseAsset(i64),
+    DeleteReleaseAsset { release_id: i64, asset_id: i64 },
+    DownloadReleaseAsset { url: String, name: String },
+    ReleaseAssetActionDone(Result<String, String>),
     ProjectsLoaded(Result<Vec<ProjectV2>, String>),
     CollaboratorsLoaded(Result<Vec<Collaborator>, String>),
     WebhooksLoaded(Result<Vec<Webhook>, String>),
@@ -1170,6 +1231,7 @@ pub enum IssueMsg {
     AssigneeInput(String),
     AssignSelf,
     AssignUser,
+    RemoveAssignee(String),
     ClearAssignees,
     SetMilestone(Option<i64>),
     AddReaction(String),
@@ -1388,16 +1450,30 @@ pub enum PullListFilter {
     Assigned,
     ReviewRequested,
     AllOpen,
+    Closed,
+    Merged,
+    Drafts,
 }
 
 impl PullListFilter {
-    pub const ALL: [PullListFilter; 4] = [PullListFilter::ReviewRequested, PullListFilter::Created, PullListFilter::Assigned, PullListFilter::AllOpen];
+    pub const ALL: [PullListFilter; 7] = [
+        PullListFilter::ReviewRequested,
+        PullListFilter::Created,
+        PullListFilter::Assigned,
+        PullListFilter::AllOpen,
+        PullListFilter::Closed,
+        PullListFilter::Merged,
+        PullListFilter::Drafts,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             PullListFilter::Created => "Created by me",
             PullListFilter::Assigned => "Assigned to me",
             PullListFilter::ReviewRequested => "Review requested",
             PullListFilter::AllOpen => "All open",
+            PullListFilter::Closed => "Closed",
+            PullListFilter::Merged => "Merged",
+            PullListFilter::Drafts => "Drafts",
         }
     }
     pub fn qualifier(self, login: &str) -> String {
@@ -1406,6 +1482,9 @@ impl PullListFilter {
             PullListFilter::Assigned => format!("is:pr is:open assignee:{login}"),
             PullListFilter::ReviewRequested => format!("is:pr is:open review-requested:{login}"),
             PullListFilter::AllOpen => "is:pr is:open".into(),
+            PullListFilter::Closed => "is:pr is:closed".into(),
+            PullListFilter::Merged => "is:pr is:merged".into(),
+            PullListFilter::Drafts => "is:pr is:open draft:true".into(),
         }
     }
 }
@@ -1848,6 +1927,11 @@ pub struct LocalState {
     pub last_loaded: Option<PathBuf>,
     pub publish_busy: bool,
     pub conflict_continue_msg: String,
+    pub branch_filter: String,
+    pub branch_track_for: Option<String>,
+    pub branch_track_value: String,
+    pub stash_message: String,
+    pub stash_include_untracked: bool,
 }
 
 impl Default for LocalState {
@@ -1877,6 +1961,11 @@ impl Default for LocalState {
             last_loaded: None,
             publish_busy: false,
             conflict_continue_msg: String::new(),
+            branch_filter: String::new(),
+            branch_track_for: None,
+            branch_track_value: String::new(),
+            stash_message: String::new(),
+            stash_include_untracked: true,
         }
     }
 }
@@ -1923,9 +2012,18 @@ pub enum LocalMsg {
     CommitDone(Result<String, String>),
     CreateBranch { name: String, checkout: bool, start_point: Option<String> },
     SwitchBranch(String),
+    SwitchRemoteBranch(String),
     NewBranchDialog,
     RenameBranchDialog(String),
     DeleteBranch { name: String, force: bool },
+    BranchFilter(String),
+    TrackDialog(String),
+    TrackValue(String),
+    SaveUpstream,
+    CancelTrack,
+    DeleteRemoteTracking(String),
+    PushBranch(String),
+    CompareBranch { base: String, head: String },
     MergeBranch(String),
     MergeSource(String),
     PublishBranch,
@@ -1944,6 +2042,10 @@ pub enum LocalMsg {
     StashApply(usize),
     StashDrop(usize),
     StashShow(usize),
+    StashMessage(String),
+    StashIncludeUntracked(bool),
+    RelocateRepo(String),
+    RelocatePicked { old_path: String, result: Result<String, String> },
     NewRemote { name: String, url: String },
     RemoveRemote(String),
     SetRemoteUrl { name: String, url: String },
@@ -1994,6 +2096,11 @@ pub struct HistoryState {
     pub selected: Option<String>,
     pub detail: Option<Load<CommitDetailData>>,
     pub filter: String,
+    pub author_filter: String,
+    pub date_from: String,
+    pub date_to: String,
+    pub all_refs: bool,
+    pub search_active: bool,
     pub limit: usize,
     pub loaded_for: Option<PathBuf>,
 }
@@ -2007,6 +2114,11 @@ impl Default for HistoryState {
             selected: None,
             detail: None,
             filter: String::new(),
+            author_filter: String::new(),
+            date_from: String::new(),
+            date_to: String::new(),
+            all_refs: true,
+            search_active: false,
             limit: 200,
             loaded_for: None,
         }
@@ -2022,6 +2134,12 @@ pub enum HistoryMsg {
     DetailLoaded { sha: String, result: Result<CommitDetailData, String> },
     CloseDetail,
     Filter(String),
+    AuthorFilter(String),
+    DateFrom(String),
+    DateTo(String),
+    AllRefs(bool),
+    Search,
+    ClearSearch,
     SelectFile(usize),
     LoadMore,
     BlameFile(String),
@@ -2440,6 +2558,403 @@ impl Default for PortsUiState {
             cwd_override: None,
         }
     }
+}
+
+// ---------- Git command history ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GitHistoryFilter {
+    #[default]
+    All,
+    Success,
+    Failed,
+}
+
+impl GitHistoryFilter {
+    pub const ALL: [GitHistoryFilter; 3] = [GitHistoryFilter::All, GitHistoryFilter::Success, GitHistoryFilter::Failed];
+    pub fn label(self) -> &'static str {
+        match self {
+            GitHistoryFilter::All => "All",
+            GitHistoryFilter::Success => "Succeeded",
+            GitHistoryFilter::Failed => "Failed",
+        }
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            GitHistoryFilter::All => "all",
+            GitHistoryFilter::Success => "success",
+            GitHistoryFilter::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct GitHistoryState {
+    pub entries: Load<Vec<GitCommandRow>>,
+    pub query: String,
+    pub filter: GitHistoryFilter,
+    pub selected: Option<i64>,
+    pub loaded: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum GitHistoryMsg {
+    Refresh,
+    Query(String),
+    Search,
+    SetFilter(GitHistoryFilter),
+    Select(i64),
+    Clear,
+    Cleared(Result<(), String>),
+}
+
+// ---------- Repository templates ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TemplateTab {
+    GitHub,
+    #[default]
+    Local,
+}
+
+impl TemplateTab {
+    pub const ALL: [TemplateTab; 2] = [TemplateTab::GitHub, TemplateTab::Local];
+    pub fn label(self) -> &'static str {
+        match self {
+            TemplateTab::GitHub => "GitHub templates",
+            TemplateTab::Local => "Local project templates",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TemplateGenerateForm {
+    pub template_owner: String,
+    pub template_repo: String,
+    pub name: String,
+    pub owner: String,
+    pub description: String,
+    pub private: bool,
+    pub include_all_branches: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CustomTemplateForm {
+    pub open: bool,
+    pub id: Option<i64>,
+    pub name: String,
+    pub description: String,
+    pub language: String,
+    pub readme: String,
+    pub gitignore: String,
+    pub license: String,
+    pub file_path: String,
+    pub file_content: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+pub struct TemplatesState {
+    pub tab: TemplateTab,
+    pub github_query: String,
+    pub github_results: Load<Vec<Repo>>,
+    pub github_total: u64,
+    pub github_page: u32,
+    pub generate_open: bool,
+    pub generate: TemplateGenerateForm,
+    pub custom_templates: Vec<LocalTemplateRow>,
+    pub selected_key: String,
+    pub local_name: String,
+    pub local_dest: String,
+    pub include_readme: bool,
+    pub include_gitignore: bool,
+    pub license: String,
+    pub license_author: String,
+    pub creating: bool,
+    pub error: Option<String>,
+    pub custom: CustomTemplateForm,
+    pub loaded: bool,
+}
+
+impl Default for TemplatesState {
+    fn default() -> Self {
+        TemplatesState {
+            tab: TemplateTab::Local,
+            github_query: "template:true stars:>50".into(),
+            github_results: Load::Idle,
+            github_total: 0,
+            github_page: 1,
+            generate_open: false,
+            generate: TemplateGenerateForm::default(),
+            custom_templates: Vec::new(),
+            selected_key: "minimal".into(),
+            local_name: String::new(),
+            local_dest: String::new(),
+            include_readme: true,
+            include_gitignore: true,
+            license: "MIT".into(),
+            license_author: String::new(),
+            creating: false,
+            error: None,
+            custom: CustomTemplateForm { license: "MIT".into(), ..CustomTemplateForm::default() },
+            loaded: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum TemplatesMsg {
+    SetTab(TemplateTab),
+    Refresh,
+    GithubQuery(String),
+    GithubSearch,
+    GithubLoadMore,
+    GithubLoaded { append: bool, result: Result<(u64, Vec<Repo>), String> },
+    UseGithubTemplate { owner: String, repo: String },
+    GenerateName(String),
+    GenerateOwner(String),
+    GenerateDescription(String),
+    GeneratePrivate(bool),
+    GenerateIncludeAllBranches(bool),
+    GenerateSubmit,
+    Generated(Result<Repo, String>),
+    CancelGenerate,
+    SelectTemplate(String),
+    LocalName(String),
+    LocalDest(String),
+    ChooseLocalDest,
+    LocalDestPicked(Result<Option<String>, String>),
+    IncludeReadme(bool),
+    IncludeGitignore(bool),
+    LicenseChoice(String),
+    LicenseAuthor(String),
+    CreateLocal,
+    LocalCreated(Result<crate::templates::ProjectResult, String>),
+    CustomNew,
+    CustomEdit(i64),
+    CustomCancel,
+    CustomName(String),
+    CustomDescription(String),
+    CustomLanguage(String),
+    CustomReadme(String),
+    CustomGitignore(String),
+    CustomLicense(String),
+    CustomFilePath(String),
+    CustomFileContent(String),
+    CustomSave,
+    CustomSaved(Result<i64, String>),
+    CustomDelete(i64),
+    CustomDeleted(Result<String, String>),
+}
+
+// ---------- Cloudflare manager ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CloudflareTab {
+    #[default]
+    Overview,
+    Dns,
+    Workers,
+    Pages,
+    Tunnels,
+    Analytics,
+    Accounts,
+}
+
+impl CloudflareTab {
+    pub const ALL: [CloudflareTab; 7] = [
+        CloudflareTab::Overview,
+        CloudflareTab::Dns,
+        CloudflareTab::Workers,
+        CloudflareTab::Pages,
+        CloudflareTab::Tunnels,
+        CloudflareTab::Analytics,
+        CloudflareTab::Accounts,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            CloudflareTab::Overview => "Overview",
+            CloudflareTab::Dns => "Domains & DNS",
+            CloudflareTab::Workers => "Workers",
+            CloudflareTab::Pages => "Pages",
+            CloudflareTab::Tunnels => "Tunnels",
+            CloudflareTab::Analytics => "Analytics",
+            CloudflareTab::Accounts => "Accounts & tokens",
+        }
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            CloudflareTab::Overview => "cloud",
+            CloudflareTab::Dns => "globe",
+            CloudflareTab::Workers => "zap",
+            CloudflareTab::Pages => "file",
+            CloudflareTab::Tunnels => "link",
+            CloudflareTab::Analytics => "chart",
+            CloudflareTab::Accounts => "key",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DnsForm {
+    pub open: bool,
+    pub editing_id: Option<String>,
+    pub zone_id: String,
+    pub zone_name: String,
+    pub name: String,
+    pub rtype: String,
+    pub content: String,
+    pub ttl: String,
+    pub proxied: bool,
+    pub priority: String,
+    pub comment: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CloudflareConnectForm {
+    pub label: String,
+    pub token: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+pub struct CloudflareState {
+    pub credentials: Load<Vec<CloudflareCredentialRow>>,
+    pub active_id: Option<i64>,
+    pub client: Option<CloudflareClient>,
+    pub accounts: Load<Vec<CloudflareAccount>>,
+    pub active_account: Option<String>,
+    pub tab: CloudflareTab,
+    pub zones: Load<Vec<CloudflareZone>>,
+    pub zone_query: String,
+    pub selected_zone: Option<String>,
+    pub dns_records: Load<Vec<DnsRecord>>,
+    pub dns_query: String,
+    pub dns_type: String,
+    pub dns_form: DnsForm,
+    pub workers: Load<Vec<WorkerScript>>,
+    pub worker_query: String,
+    pub selected_worker: Option<String>,
+    pub worker_deployments: Load<Vec<WorkerDeployment>>,
+    pub pages_projects: Load<Vec<PagesProject>>,
+    pub pages_query: String,
+    pub selected_pages: Option<String>,
+    pub pages_deployments: Load<Vec<PagesDeployment>>,
+    pub tunnels: Load<Vec<CloudflareTunnel>>,
+    pub tunnel_query: String,
+    pub selected_tunnel: Option<String>,
+    pub tunnel_config: Load<serde_json::Value>,
+    pub analytics: Load<AnalyticsRange>,
+    pub analytics_days: u32,
+    pub analytics_zone: Option<String>,
+    pub connect: CloudflareConnectForm,
+    pub busy: bool,
+    pub action_error: Option<String>,
+    pub loading_connection: bool,
+    pub loaded_resources: bool,
+    pub last_refreshed: Option<i64>,
+}
+
+impl Default for CloudflareState {
+    fn default() -> Self {
+        CloudflareState {
+            credentials: Load::Idle,
+            active_id: None,
+            client: None,
+            accounts: Load::Idle,
+            active_account: None,
+            tab: CloudflareTab::Overview,
+            zones: Load::Idle,
+            zone_query: String::new(),
+            selected_zone: None,
+            dns_records: Load::Idle,
+            dns_query: String::new(),
+            dns_type: "All".into(),
+            dns_form: DnsForm { rtype: "A".into(), ttl: "1".into(), ..DnsForm::default() },
+            workers: Load::Idle,
+            worker_query: String::new(),
+            selected_worker: None,
+            worker_deployments: Load::Idle,
+            pages_projects: Load::Idle,
+            pages_query: String::new(),
+            selected_pages: None,
+            pages_deployments: Load::Idle,
+            tunnels: Load::Idle,
+            tunnel_query: String::new(),
+            selected_tunnel: None,
+            tunnel_config: Load::Idle,
+            analytics: Load::Idle,
+            analytics_days: 7,
+            analytics_zone: None,
+            connect: CloudflareConnectForm::default(),
+            busy: false,
+            action_error: None,
+            loading_connection: false,
+            loaded_resources: false,
+            last_refreshed: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum CloudflareMsg {
+    Refresh,
+    SetTab(CloudflareTab),
+    CredentialsLoaded(Result<Vec<CloudflareCredentialRow>, String>),
+    TokenLoaded { connection_id: i64, result: Result<Option<String>, String> },
+    ConnectLabel(String),
+    ConnectToken(String),
+    ConnectSubmit,
+    Connected(Result<i64, String>),
+    SelectConnection(i64),
+    Disconnect(i64),
+    Disconnected(Result<(i64, String), String>),
+    SelectAccount(String),
+    AccountsLoaded(Result<Vec<CloudflareAccount>, String>),
+    ZonesLoaded(Result<Vec<CloudflareZone>, String>),
+    ZoneQuery(String),
+    SelectZone(String),
+    DnsLoaded(Result<Vec<DnsRecord>, String>),
+    DnsQuery(String),
+    DnsTypeFilter(String),
+    DnsNew,
+    DnsEdit(String),
+    DnsCancel,
+    DnsName(String),
+    DnsRtype(String),
+    DnsContent(String),
+    DnsTtl(String),
+    DnsProxied(bool),
+    DnsPriority(String),
+    DnsComment(String),
+    DnsSubmit,
+    DnsSaved(Result<String, String>),
+    DeleteDnsRecord(String),
+    ToggleDnsProxy { record: DnsRecord },
+    WorkersLoaded(Result<Vec<WorkerScript>, String>),
+    WorkersQuery(String),
+    SelectWorker(String),
+    WorkerDeploymentsLoaded { worker: String, result: Result<Vec<WorkerDeployment>, String> },
+    DeleteWorker(String),
+    PagesLoaded(Result<Vec<PagesProject>, String>),
+    PagesQuery(String),
+    SelectPages(String),
+    PagesDeploymentsLoaded { project: String, result: Result<Vec<PagesDeployment>, String> },
+    RetryPagesDeployment { project: String, deployment_id: String },
+    DeletePagesProject(String),
+    TunnelsLoaded(Result<Vec<CloudflareTunnel>, String>),
+    TunnelsQuery(String),
+    SelectTunnel(String),
+    TunnelConfigLoaded { tunnel_id: String, result: Result<serde_json::Value, String> },
+    DeleteTunnel { id: String, name: String },
+    AnalyticsLoaded { zone_id: String, result: Result<AnalyticsRange, String> },
+    AnalyticsDays(u32),
+    AnalyticsZone(String),
+    ActionDone(Result<String, String>),
 }
 
 pub use crate::ui::style::BadgeKind;

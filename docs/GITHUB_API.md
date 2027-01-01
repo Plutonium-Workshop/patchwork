@@ -50,15 +50,15 @@ Fine-grained PATs work for most calls when granted the matching repository permi
 | Area | Method (`src/github/rest_*.rs`) | REST endpoints |
 |---|---|---|
 | User | `current_user`, `user` | `GET /user`, `GET /users/{login}` |
-| Repositories | `user_repos`, `my_repos`, `org_repos`, `starred_repos`, `create_repo`, `update_repo`, `delete_repo`, `fork_repo`, `star_repo`, `unstar_repo`, `is_starred`, `subscription`, `set_subscription`, `delete_subscription`, `set_topics`, `collaborators`, `add_collaborator`, `remove_collaborator`, `transfer_repo`, `archive_repo`, `contributors`, `languages` | `/user/repos`, `/users/{u}/repos`, `/orgs/{org}/repos`, `/user/starred`, `/repos/{o}/{r}`, `.../forks`, `.../stargazers`, `.../subscription`, `.../topics`, `.../collaborators`, `.../transfer`, `.../contributors`, `.../languages` |
+| Repositories | `user_repos`, `my_repos`, `org_repos`, `starred_repos`, `create_repo`, `update_repo`, `delete_repo`, `fork_repo`, `star_repo`, `unstar_repo`, `is_starred`, `subscription`, `set_subscription`, `delete_subscription`, `set_topics`, `collaborators`, `add_collaborator`, `remove_collaborator`, `transfer_repo`, `archive_repo`, `contributors`, `languages`, `generate_repo_from_template` | `/user/repos`, `/users/{u}/repos`, `/orgs/{org}/repos`, `/user/starred`, `/repos/{o}/{r}`, `.../forks`, `.../stargazers`, `.../subscription`, `.../topics`, `.../collaborators`, `.../transfer`, `.../contributors`, `.../languages`, `POST /repos/{template_owner}/{template_repo}/generate` |
 | Contents | `contents`, `content_file`, `readme`, `raw_content`, `put_file`, `delete_file`, `tree` | `/repos/{o}/{r}/contents/{path}`, `/readme`, `/git/trees/{sha}?recursive=1` |
 | Commits | `commits`, `commit`, `compare` | `/repos/{o}/{r}/commits`, `/commits/{sha}`, `/compare/{base}...{head}` |
-| Branches / tags / releases | `branches`, `branch`, `create_branch`, `delete_branch`, `rename_branch`, `tags`, `create_tag_ref`, `delete_tag_ref`, `releases`, `create_release`, `update_release`, `delete_release`, `upload_release_asset`, `delete_release_asset`, `download_release_asset` | `/repos/{o}/{r}/branches`, `/git/refs`, `/git/refs/heads/{b}`, `/repos/{o}/{r}/tags`, `/releases`, `/releases/{id}/assets` |
+| Branches / tags / releases | `branches`, `branch`, `create_branch`, `delete_branch`, `rename_branch`, `tags`, `create_tag_ref`, `delete_tag_ref`, `releases`, `create_release`, `update_release`, `delete_release`, `generate_release_notes`, `upload_release_asset`, `delete_release_asset`, `download_release_asset` | `/repos/{o}/{r}/branches`, `/git/refs`, `/git/refs/heads/{b}`, `/repos/{o}/{r}/tags`, `/releases`, `/releases/generate-notes`, `/releases/{id}/assets` |
 | Issues | `issues`, `issue`, `create_issue`, `update_issue`, `issue_comments`, `create_issue_comment`, `update_issue_comment`, `delete_issue_comment`, `issue_timeline`, `labels`, `create_label`, `delete_label`, `milestones`, `create_milestone`, `update_milestone`, `delete_milestone`, `issue_reactions`, `add_issue_reaction`, `delete_issue_reaction` | `/repos/{o}/{r}/issues`, `/issues/{n}`, `/issues/comments`, `/issues/{n}/timeline`, `/labels`, `/milestones`, `/reactions` |
 | Pull requests | `pulls`, `pull`, `create_pull`, `update_pull`, `pull_files`, `pull_commits`, `pull_reviews`, `create_review`, `dismiss_review`, `pull_review_comments`, `create_review_comment`, `reply_review_comment`, `update_review_comment`, `delete_review_comment`, `merge_pull`, `update_pull_branch`, `pull_request_workflow_runs` | `/repos/{o}/{r}/pulls`, `/pulls/{n}`, `/files`, `/commits`, `/reviews`, `/comments`, `/merge`, `/update-branch` |
 | Actions | `workflows`, `workflow_runs`, `workflow_run`, `workflow_run_jobs`, `job_logs`, `cancel_workflow_run`, `rerun_workflow_run`, `rerun_failed_jobs`, `enable_workflow`, `disable_workflow`, `dispatch_workflow` | `/repos/{o}/{r}/actions/workflows`, `/actions/runs`, `/actions/runs/{id}`, `/jobs`, `/jobs/{id}/logs`, `/cancel`, `/rerun`, `/rerun-failed-jobs`, `/enable`, `/disable`, `/dispatches` |
 | Notifications | `notifications`, `notification_thread`, `mark_thread_read`, `mark_thread_unread`, `mark_all_notifications_read`, `thread_subscription`, `set_thread_subscription` | `/notifications`, `/notifications/threads/{id}`, `.../subscription`, `PUT /notifications` |
-| Search | `search_repos`, `search_issues`, `search_users`, `search_commits`, `search_code` | `GET /search/repositories`, `/search/issues`, `/search/users`, `/search/commits`, `/search/code` |
+| Search | `search_repos`, `search_issues`, `search_users`, `search_commits`, `search_code` | `GET /search/repositories`, `/search/issues`, `/search/users`, `/search/commits`, `/search/code` (template search uses `/search/repositories?q=template:true ...`) |
 | Gists | `gists`, `gist`, `create_gist`, `update_gist`, `delete_gist`, `star_gist`, `unstar_gist`, `is_gist_starred`, `gist_comments`, `create_gist_comment` | `/gists`, `/gists/{id}`, `/gists/{id}/star`, `/gists/{id}/comments` |
 | Social | `followers`, `following`, `is_following`, `follow`, `unfollow`, `received_events`, `user_orgs`, `org`, `org_members`, `org_teams`, `create_team`, `delete_team` | `/users/{u}/followers`, `/following`, `/user/following/{u}`, `/users/{u}/events`, `/users/{u}/orgs`, `/orgs/{org}`, `/members`, `/teams` |
 | Repository admin | `webhooks`, `create_webhook`, `update_webhook`, `delete_webhook`, `ping_webhook`, `deploy_keys`, `add_deploy_key`, `delete_deploy_key`, `actions_secrets`, `put_actions_secret`, `delete_actions_secret`, `actions_variables`, `create_actions_variable`, `update_actions_variable`, `delete_actions_variable` | `/hooks`, `/keys`, `/actions/secrets`, `/actions/variables` |
@@ -95,7 +95,23 @@ GraphQL errors are converted to `ApiError` with the first GraphQL error message;
 9. **Search result limits:** code search on REST requires authentication, and Search API results are capped by GitHub (1,000 results per query). Patchwork paginates up to 100 items per page and shows "Load more" only when a next page exists.
 10. **Rate limits:** REST and GraphQL have separate quotas. The status bar shows the last observed REST (or GraphQL, whichever was reported most recently) quota; a `403`/`429` rate-limit response is shown with the reset estimate. Patchwork does not retry automatically.
 
-## 5. Troubleshooting permissions
+## 5. Cloudflare API
+
+The Cloudflare manager uses only the official Cloudflare API (`https://api.cloudflare.com/client/v4`) with `Authorization: Bearer <API token>`. Tokens are stored in Windows Credential Manager under the service `Patchwork.Cloudflare`, one target per saved connection; SQLite stores only connection metadata (label, account ID/name, active selection, status). Tokens are never logged, shown in the UI after entry, passed to Git commands or stored in Git command history.
+
+| Area | Operations in `src/cloudflare/client.rs` | API endpoints | Typical token permission |
+|---|---|---|---|
+| Token / accounts | verify token, list accounts, list memberships | `GET /user/tokens/verify`, `GET /accounts` | Account Settings: Read |
+| Zones / domains | list zones, zone details | `GET /zones`, `GET /zones/{zone_id}` | Zone: Read |
+| DNS | list, create, update, delete DNS records | `GET/POST /zones/{zone_id}/dns_records`, `PATCH/DELETE /zones/{zone_id}/dns_records/{id}` | DNS: Edit |
+| Workers | list Worker scripts, deployments, delete script | `GET /accounts/{account_id}/workers/scripts`, deployment endpoints where available, `DELETE /accounts/{account_id}/workers/scripts/{name}` | Workers Scripts: Read (Edit to delete) |
+| Pages | list projects, deployments, delete project | `GET /accounts/{account_id}/pages/projects`, `/deployments`, `DELETE /accounts/{account_id}/pages/projects/{name}` | Cloudflare Pages: Read (Edit to manage) |
+| Tunnels | list tunnels, tunnel details/config, delete tunnel | `GET /accounts/{account_id}/cfd_tunnel`, `DELETE /accounts/{account_id}/cfd_tunnel/{id}` | Cloudflare Tunnel: Read (Edit to delete) |
+| Analytics | zone/account HTTP traffic and request counts, bandwidth over time | GraphQL `https://api.cloudflare.com/client/v4/graphql` (`httpRequests1hGroups` / `httpRequestsAdaptiveGroups` and account analytics datasets where available) | Analytics: Read (+ Zone: Read) |
+
+The Accounts & tokens tab shows this least-privilege guidance in the UI and repeats the relevant hint on authentication or permission errors. Cloudflare error responses are mapped into plain messages (invalid token, missing permission, not found, rate limit, network); no Global API Key or account password is requested.
+
+## 6. Troubleshooting permissions
 
 | Symptom | Likely cause | Fix |
 |---|---|---|

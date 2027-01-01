@@ -66,16 +66,28 @@ pub fn view(app: &App) -> El<'_> {
 
     let refresh = btn_icon(c, "refresh", Some("Refresh"), Some(Message::Pulls(PullsMsg::Refresh)), ButtonKind::Secondary);
 
-    let mut filters = Row::new().spacing(6).align_y(Alignment::Center);
-    for f in PullListFilter::ALL {
+    let mut primary_filters = Row::new().spacing(6).align_y(Alignment::Center);
+    for f in [PullListFilter::ReviewRequested, PullListFilter::Created, PullListFilter::Assigned, PullListFilter::AllOpen] {
         let active = st.filter == f;
-        filters = filters.push(btn_sm(
+        primary_filters = primary_filters.push(btn_sm(
             c,
             f.label(),
             Some(Message::Pulls(PullsMsg::SetFilter(f))),
             if active { ButtonKind::Primary } else { ButtonKind::Secondary },
         ));
     }
+    let mut status_filters = Row::new().spacing(6).align_y(Alignment::Center)
+        .push(small(c, "Status:"));
+    for f in [PullListFilter::Closed, PullListFilter::Merged, PullListFilter::Drafts] {
+        let active = st.filter == f;
+        status_filters = status_filters.push(btn_sm(
+            c,
+            f.label(),
+            Some(Message::Pulls(PullsMsg::SetFilter(f))),
+            if active { ButtonKind::Primary } else { ButtonKind::Secondary },
+        ));
+    }
+    let filters = Column::new().spacing(6).width(Length::Fill).push(primary_filters).push(status_filters);
 
     let list: El<'_> = with_load(c, &st.items, |items| {
         let loaded = items.len();
@@ -113,7 +125,7 @@ pub fn view(app: &App) -> El<'_> {
     page(
         c,
         "Pull requests",
-        Some("Review requests, pull requests you created, and everything else open"),
+        Some("Review requests, your pull requests, and open, closed, merged and draft pull requests"),
         vec![refresh],
         content,
     )
@@ -129,12 +141,13 @@ fn pull_row<'a>(app: &'a App, issue: &'a Issue) -> El<'a> {
         .unwrap_or_else(|| (String::new(), String::new()));
     let msg = Message::Pulls(PullsMsg::OpenPull { owner, repo: name, number: issue.number });
 
+    let merged = issue.is_merged_pr();
     let is_open = issue.state == "open";
     let draft = issue.draft.unwrap_or(false);
     let author = issue.user.as_ref().map(|u| u.login.clone()).unwrap_or_else(|| "ghost".into());
 
     let mut head = Row::new().spacing(8).align_y(Alignment::Center).push(h3(c, issue.title.clone()));
-    if draft {
+    if draft && !merged {
         head = head.push(badge(c, "Draft", BadgeKind::Neutral));
     }
     if let Some(repo) = &issue.repository {
@@ -146,11 +159,14 @@ fn pull_row<'a>(app: &'a App, issue: &'a Issue) -> El<'a> {
     if issue.comments > 0 {
         head = head.push(small(c, format!("{} comments", issue.comments)));
     }
-    head = head.push(badge(
-        c,
-        if is_open { "Open" } else { "Closed" },
-        if is_open { BadgeKind::Success } else { BadgeKind::Purple },
-    ));
+    let (state_label, state_kind) = if merged {
+        ("Merged", BadgeKind::Purple)
+    } else if is_open {
+        ("Open", BadgeKind::Success)
+    } else {
+        ("Closed", BadgeKind::Danger)
+    };
+    head = head.push(badge(c, state_label, state_kind));
 
     let meta = Row::new().spacing(6).align_y(Alignment::Center)
         .push(small(c, format!("{full}#{}", issue.number)))
@@ -159,7 +175,7 @@ fn pull_row<'a>(app: &'a App, issue: &'a Issue) -> El<'a> {
 
     let mut inner = Column::new().spacing(4).width(Length::Fill)
         .push(Row::new().spacing(8).align_y(Alignment::Center)
-            .push(icons::icon("pr", 15.0, if draft { c.text_muted } else if is_open { c.success } else { c.purple }))
+            .push(icons::icon("pr", 15.0, if merged { c.purple } else if draft { c.text_muted } else if is_open { c.success } else { c.danger }))
             .push(container(head).width(Length::Fill)))
         .push(container(meta).padding(iced::Padding { left: 23.0, ..iced::Padding::ZERO }));
 
@@ -275,7 +291,59 @@ fn detail<'a>(app: &'a App, pv: &'a PullViewState, data: &'a PullDetailData) -> 
         .push(small(c, "Merging"))
         .push(badge(c, ref_label(&pr.head), BadgeKind::Info))
         .push(small(c, "into"))
-        .push(badge(c, ref_label(&pr.base), BadgeKind::Neutral)));
+        .push(badge(c, ref_label(&pr.base), BadgeKind::Neutral))
+        .push(hfill())
+        .push(link_btn(c, "Open on GitHub", Some(Message::OpenUrl(pr.html_url.clone())))));
+
+    let mut extra_meta = Column::new().spacing(6).width(Length::Fill);
+    if !pr.labels.is_empty() {
+        let mut row = Row::new().spacing(6).align_y(Alignment::Center).push(small(c, "Labels:"));
+        for l in &pr.labels {
+            row = row.push(label_chip(c, &l.name, &l.color));
+        }
+        extra_meta = extra_meta.push(row);
+    }
+    let reviewer_names: Vec<String> = pr
+        .requested_reviewers
+        .iter()
+        .filter(|u| !u.login.is_empty())
+        .map(|u| u.login.clone())
+        .collect();
+    if !reviewer_names.is_empty() {
+        extra_meta = extra_meta.push(
+            Row::new()
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .push(small(c, "Reviewers:"))
+                .push(badge(c, "Review requested", BadgeKind::Warning))
+                .push(body(c, reviewer_names.join(", "))),
+        );
+    }
+    let assignee_names: Vec<String> = pr
+        .assignees
+        .iter()
+        .filter(|u| !u.login.is_empty())
+        .map(|u| u.login.clone())
+        .collect();
+    if !assignee_names.is_empty() {
+        extra_meta = extra_meta.push(
+            Row::new()
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .push(small(c, "Assignees:"))
+                .push(body(c, assignee_names.join(", "))),
+        );
+    }
+    if let Some(m) = &pr.milestone {
+        extra_meta = extra_meta.push(
+            Row::new()
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .push(small(c, "Milestone:"))
+                .push(badge(c, m.title.clone(), BadgeKind::Info)),
+        );
+    }
+    col = col.push(extra_meta);
 
     if open && pr.mergeable_state.as_deref() == Some("dirty") {
         col = col.push(error_box(c, "Merge conflicts: this branch has conflicts with the base branch. Resolve them locally, push, and refresh.", None));

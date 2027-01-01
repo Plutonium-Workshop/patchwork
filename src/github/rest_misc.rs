@@ -37,6 +37,18 @@ impl GitHub {
         self.send_empty(Method::DELETE, &format!("{}/releases/{}", repo_api(owner, repo), release_id), None).await
     }
 
+    /// Generates release notes from merged pull requests and commits since the previous tag.
+    pub async fn generate_release_notes(&self, owner: &str, repo: &str, tag: &str, target: Option<&str>, previous_tag: Option<&str>) -> Result<GeneratedReleaseNotes, ApiError> {
+        let mut payload = json!({ "tag_name": tag });
+        if let Some(t) = target.filter(|t| !t.trim().is_empty()) {
+            payload["target_commitish"] = json!(t.trim());
+        }
+        if let Some(p) = previous_tag.filter(|p| !p.trim().is_empty()) {
+            payload["previous_tag_name"] = json!(p.trim());
+        }
+        self.send_json(Method::POST, &format!("{}/releases/generate-notes", repo_api(owner, repo)), Some(&payload)).await
+    }
+
     pub async fn upload_release_asset(&self, owner: &str, repo: &str, release_id: i64, name: &str, content_type: &str, data: Vec<u8>) -> Result<ReleaseAsset, ApiError> {
         let url = format!("{}/repos/{}/{}/releases/{}/assets?name={}", self.upload_base, seg(owner), seg(repo), release_id, seg(name));
         self.post_upload(&url, content_type, data).await

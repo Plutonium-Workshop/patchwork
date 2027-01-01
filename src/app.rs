@@ -75,6 +75,10 @@ pub struct App {
     pub settings_ui: SettingsUiState,
     pub ports: crate::ports::PortManager,
     pub ports_ui: PortsUiState,
+    pub clone_ui: CloneUiState,
+    pub git_history: GitHistoryState,
+    pub templates: TemplatesState,
+    pub cloudflare: CloudflareState,
     /// GitHub avatar images keyed by URL (public image downloads, never sent a token).
     /// Decoded avatar image handles, created once per URL (handles keep a stable image id, so
     /// the GPU texture cache is reused across renders instead of decoding every tick).
@@ -242,6 +246,10 @@ impl App {
             settings_ui: SettingsUiState::default(),
             ports,
             ports_ui,
+            clone_ui: CloneUiState::default(),
+            git_history: GitHistoryState::default(),
+            templates: TemplatesState::default(),
+            cloudflare: CloudflareState::default(),
             avatars: std::collections::HashMap::new(),
             last_notification_poll: Instant::now(),
             last_auto_fetch: Instant::now(),
@@ -251,6 +259,7 @@ impl App {
             pending_terminal_notice: false,
         };
         app.sidebar_visible = app.settings.sidebar_visible;
+        app.templates.local_dest = app.settings.clone_dir.clone();
         app.terminals.preferred_shell = app.settings.terminal_shell.clone();
         app.terminals.workspace_shell = if app.workspace.shell_override.trim().is_empty() { None } else { Some(app.workspace.shell_override.clone()) };
 
@@ -418,7 +427,18 @@ impl App {
             self.settings_ui.cache_size = self.db.cache_len();
         }
         let task = self.apply_route_load(&route);
-        if matches!(route, Route::Local | Route::Terminal | Route::Editor | Route::Settings) {
+        if matches!(
+            route,
+            Route::Local
+                | Route::Branches
+                | Route::Stashes
+                | Route::GitHistory
+                | Route::Terminal
+                | Route::Editor
+                | Route::Templates
+                | Route::Cloudflare
+                | Route::Settings
+        ) {
             self.save_settings();
         }
         task
@@ -482,9 +502,23 @@ impl App {
             }
             Route::Activity => self.update_activity(ActivityMsg::Refresh),
             Route::Local => {
+                self.local.tab = LocalTab::Changes;
                 self.sync_detected_repos();
                 self.update_local(LocalMsg::Refresh)
             }
+            Route::Branches => {
+                self.local.tab = LocalTab::Branches;
+                self.sync_detected_repos();
+                self.update_local(LocalMsg::Refresh)
+            }
+            Route::Stashes => {
+                self.local.tab = LocalTab::Stashes;
+                self.sync_detected_repos();
+                self.update_local(LocalMsg::Refresh)
+            }
+            Route::GitHistory => self.update_git_history(GitHistoryMsg::Refresh),
+            Route::Templates => self.update_templates(TemplatesMsg::Refresh),
+            Route::Cloudflare => self.update_cloudflare(CloudflareMsg::Refresh),
             Route::History => self.update_history(HistoryMsg::Load),
             Route::Compare => self.update_compare(CompareMsg::Load),
             Route::Workspace => self.update_workspace(WorkspaceMsg::RefreshStatuses),
@@ -515,6 +549,11 @@ impl App {
             Route::Profile { login } => self.update_social(SocialMsg::LoadProfile(login)),
             Route::Activity => self.update_activity(ActivityMsg::Refresh),
             Route::Local => self.update_local(LocalMsg::Refresh),
+            Route::Branches => self.update_local(LocalMsg::Refresh),
+            Route::Stashes => self.update_local(LocalMsg::Refresh),
+            Route::GitHistory => self.update_git_history(GitHistoryMsg::Refresh),
+            Route::Templates => self.update_templates(TemplatesMsg::Refresh),
+            Route::Cloudflare => self.update_cloudflare(CloudflareMsg::Refresh),
             Route::History => self.update_history(HistoryMsg::Load),
             Route::Compare => self.update_compare(CompareMsg::Load),
             Route::Workspace => self.update_workspace(WorkspaceMsg::RefreshStatuses),
@@ -649,17 +688,22 @@ impl App {
             Route::Notifications,
             Route::Search,
             Route::Repositories,
+            Route::Templates,
             Route::Issues,
             Route::Pulls,
             Route::Actions,
             Route::Gists,
             Route::Organizations,
             Route::Local,
+            Route::Branches,
+            Route::Stashes,
             Route::History,
+            Route::GitHistory,
             Route::Compare,
             Route::Workspace,
             Route::Terminal,
             Route::Ports,
+            Route::Cloudflare,
             Route::Editor,
             Route::Settings,
         ] {
@@ -669,17 +713,22 @@ impl App {
                 Route::Notifications => "bell",
                 Route::Search => "search",
                 Route::Repositories => "repo",
+                Route::Templates => "archive",
                 Route::Issues => "issue",
                 Route::Pulls => "pr",
                 Route::Actions => "actions",
                 Route::Gists => "file",
                 Route::Organizations => "building",
                 Route::Local => "edit",
+                Route::Branches => "branch",
+                Route::Stashes => "layers",
                 Route::History => "commit",
+                Route::GitHistory => "clock",
                 Route::Compare => "merge",
                 Route::Workspace => "layers",
                 Route::Terminal => "terminal",
                 Route::Ports => "globe",
+                Route::Cloudflare => "cloud",
                 Route::Editor => "code",
                 Route::Settings => "settings",
                 _ => "dot",
@@ -693,7 +742,9 @@ impl App {
         }
         // App actions
         add("Refresh current view", "F5", "refresh", "Actions", CommandId::Refresh);
+        add("Keyboard shortcuts", "Ctrl+/", "help", "Actions", CommandId::OpenSettingsSection(SettingsSection::Shortcuts));
         add("Toggle sidebar", "Ctrl+B", "panels", "Actions", CommandId::ToggleSidebar);
+        add("Open local repository…", "Ctrl+O", "folder-open", "Actions", CommandId::OpenRepository);
         add("New terminal session", "Ctrl+Shift+T", "terminal", "Actions", CommandId::NewTerminal);
         add("Go back", "Alt+Left", "chevron-left", "Actions", CommandId::GoBack);
         add("Check for updates", "", "download", "Actions", CommandId::CheckUpdates);
@@ -736,11 +787,12 @@ impl App {
         add("New workspace", "", "plus", "Workspaces", CommandId::NewWorkspaceDialog);
         // Local git actions
         if self.local.current.is_some() {
-            add("Fetch origin", "", "download", "Local Git", CommandId::LocalFetch);
-            add("Pull", "", "download", "Local Git", CommandId::LocalPull);
-            add("Push", "", "upload", "Local Git", CommandId::LocalPush);
+            add("Create commit", "Ctrl+Shift+M", "commit", "Local Git", CommandId::LocalCommit);
+            add("Fetch origin", "Ctrl+Shift+F", "download", "Local Git", CommandId::LocalFetch);
+            add("Pull", "Ctrl+Shift+L", "download", "Local Git", CommandId::LocalPull);
+            add("Push", "Ctrl+Shift+U", "upload", "Local Git", CommandId::LocalPush);
             add("Publish branch", "", "upload", "Local Git", CommandId::LocalPublish);
-            add("New branch", "", "branch", "Local Git", CommandId::NewBranchDialog);
+            add("New branch", "Ctrl+Shift+B", "branch", "Local Git", CommandId::NewBranchDialog);
             add("Refresh repository status", "", "refresh", "Local Git", CommandId::LocalRefresh);
             add("Open repository in Explorer", "", "folder-open", "Local Git", CommandId::OpenCurrentInExplorer);
             add("Open repository in editor", "", "code", "Local Git", CommandId::OpenCurrentInEditor);
@@ -768,11 +820,15 @@ impl App {
         let action = match route {
             Route::Dashboard => "go_dashboard",
             Route::Local => "go_local",
+            Route::Branches => "go_branches",
+            Route::Stashes => "go_stashes",
             Route::History => "go_history",
             Route::Repositories => "go_repositories",
+            Route::Templates => "go_templates",
             Route::Issues => "go_issues",
             Route::Pulls => "go_pulls",
             Route::Notifications => "go_notifications",
+            Route::Cloudflare => "go_cloudflare",
             _ => return String::new(),
         };
         self.settings.shortcuts.get(action).cloned().unwrap_or_default()
@@ -798,6 +854,7 @@ impl App {
         let mut subscriptions = vec![
             iced::time::every(Duration::from_millis(200)).map(Message::Tick),
             Subscription::run(terminal_stream),
+            Subscription::run(clone_event_stream),
             Subscription::run(markdown_image_stream),
             iced::event::listen_with(|event, _status, _window| match event {
                 iced::Event::Keyboard(k) => Some(Message::Keyboard(k)),
@@ -908,6 +965,11 @@ impl App {
             Message::SettingsUi(msg) => self.update_settings(msg),
             Message::Update(msg) => self.update_updater(msg),
             Message::Ports(msg) => self.update_ports(msg),
+            Message::CloneStarted(result) => self.handle_clone_started(result),
+            Message::CloneEvent(event) => self.handle_clone_event(event),
+            Message::GitHistory(msg) => self.update_git_history(msg),
+            Message::Templates(msg) => self.update_templates(msg),
+            Message::Cloudflare(msg) => self.update_cloudflare(msg),
             Message::AvatarLoaded { url, result } => {
                 self.avatars.insert(url, Load::from_result(result.map(iced::widget::image::Handle::from_bytes)));
                 Task::none()
@@ -923,6 +985,18 @@ fn terminal_stream() -> impl futures::Stream<Item = Message> {
         loop {
             match rx.recv().await {
                 Ok(ev) => return Some((Message::TermEvent(ev), rx)),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+}
+
+fn clone_event_stream() -> impl futures::Stream<Item = Message> {
+    futures::stream::unfold(crate::clone::events(), |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => return Some((Message::CloneEvent(ev), rx)),
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return None,
             }

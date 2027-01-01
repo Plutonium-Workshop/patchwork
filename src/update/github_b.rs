@@ -124,10 +124,7 @@ impl App {
     // =====================================================================
 
     fn pulls_query(&self) -> String {
-        match self.pulls.filter {
-            PullListFilter::AllOpen => "is:pr is:open".to_string(),
-            other => other.qualifier(&self.login_name()),
-        }
+        self.pulls.filter.qualifier(&self.login_name())
     }
 
     fn pulls_task(&self, page: u32, append: bool) -> Task<Message> {

@@ -507,6 +507,12 @@ impl GitHub {
             let _ = safe;
             return Err(self.error_from_response(resp).await);
         }
+        // Refuse very large downloads before buffering them in memory.
+        if let Some(len) = resp.content_length() {
+            if len > 512 * 1024 * 1024 {
+                return Err(ApiError::other("The file is larger than the 512 MiB download limit. Download it with another tool."));
+            }
+        }
         resp.bytes().await.map(|b| b.to_vec()).map_err(|e| self.network_error(e))
     }
 

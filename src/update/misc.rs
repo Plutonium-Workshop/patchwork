@@ -48,17 +48,117 @@ fn set_modal_error(modal: &mut Option<Modal>, err: String) {
     }
 }
 
+fn cf_err_msg(e: crate::cloudflare::CloudflareError) -> String {
+    match e.permission_hint() {
+        Some(hint) if e.is_auth_error() || e.is_forbidden() => format!("{} {hint}", e.user_message()),
+        _ => e.user_message(),
+    }
+}
+
 impl App {
     // =====================================================================
     // Modal input & submission
     // =====================================================================
 
+    pub(crate) fn handle_clone_started(&mut self, result: Result<(), String>) -> Task<Message> {
+        self.clone_ui.pending = false;
+        match result {
+            Ok(()) => {
+                self.clone_ui.running = true;
+                if let Some(Modal::Clone(f)) = self.modal.as_mut() {
+                    f.busy = true;
+                    f.error = None;
+                }
+                Task::none()
+            }
+            Err(e) => {
+                self.clone_ui.running = false;
+                self.clone_ui.stage.clear();
+                self.clone_ui.detail.clear();
+                self.clone_ui.percent = None;
+                if let Some(Modal::Clone(f)) = self.modal.as_mut() {
+                    f.busy = false;
+                    f.error = Some(e.clone());
+                }
+                self.toast_error(e);
+                Task::none()
+            }
+        }
+    }
+
+    pub(crate) fn handle_clone_event(&mut self, event: crate::clone::CloneEvent) -> Task<Message> {
+        use crate::clone::CloneEvent;
+        match event {
+            CloneEvent::Started { url, destination } => {
+                self.clone_ui.running = true;
+                self.clone_ui.pending = false;
+                self.clone_ui.url = url;
+                self.clone_ui.destination = destination.display().to_string();
+                self.clone_ui.stage = "Starting clone".into();
+                self.clone_ui.detail = "Connecting to the repository…".into();
+                if self.clone_ui.percent.is_none() {
+                    self.clone_ui.percent = Some(0);
+                }
+                Task::none()
+            }
+            CloneEvent::Progress { percent, stage, detail } => {
+                self.clone_ui.running = true;
+                if percent.is_some() {
+                    self.clone_ui.percent = percent;
+                }
+                self.clone_ui.stage = stage;
+                self.clone_ui.detail = detail;
+                Task::none()
+            }
+            CloneEvent::Done { destination, result } => {
+                self.clone_ui = CloneUiState::default();
+                match result {
+                    Ok(()) => {
+                        let dest_text = destination.display().to_string();
+                        let _ = crate::git_history::record_command(
+                            &self.db,
+                            &destination,
+                            "Clone repository",
+                            true,
+                            &format!("Cloned into {dest_text}."),
+                        );
+                        self.close_modal_animated();
+                        self.toast_success(format!("Cloned into {dest_text}."));
+                        self.open_local_repo(destination, true)
+                    }
+                    Err(e) => {
+                        if let Some(Modal::Clone(f)) = self.modal.as_mut() {
+                            f.busy = false;
+                            f.error = Some(e.clone());
+                        }
+                        self.toast_error(format!("Clone failed: {e}"));
+                        Task::none()
+                    }
+                }
+            }
+            CloneEvent::Cancelled { .. } => {
+                self.clone_ui = CloneUiState::default();
+                if let Some(Modal::Clone(f)) = self.modal.as_mut() {
+                    f.busy = false;
+                    f.error = None;
+                }
+                self.toast(BadgeKind::Info, "Clone cancelled.");
+                Task::none()
+            }
+        }
+    }
+
     pub(crate) fn update_modal(&mut self, msg: ModalMsg) -> Task<Message> {
         match msg {
             ModalMsg::Close => {
+                if matches!(self.modal, Some(Modal::Clone(_))) && (self.clone_ui.running || self.clone_ui.pending) {
+                    self.toast(BadgeKind::Warning, "Cancel the active clone before closing this dialog.");
+                    return Task::none();
+                }
                 self.close_modal_animated();
                 Task::none()
             }
+            ModalMsg::CloneStarted(result) => self.handle_clone_started(result),
             ModalMsg::Confirm => {
                 match self.modal.clone() {
                     Some(Modal::Confirm(d)) => {
@@ -356,7 +456,7 @@ impl App {
                 let Some(Modal::Clone(f)) = self.modal.clone() else {
                     return Task::none();
                 };
-                if f.busy {
+                if f.busy || self.clone_ui.running || self.clone_ui.pending {
                     return Task::none();
                 }
                 let url = f.url.trim().to_string();
@@ -376,18 +476,34 @@ impl App {
                     set_modal_error(&mut self.modal, format!("Destination already exists: {}", dest.display()));
                     return Task::none();
                 }
+                if let Some(parent) = dest.parent() {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        set_modal_error(&mut self.modal, format!("Could not create {}: {e}", parent.display()));
+                        return Task::none();
+                    }
+                }
                 set_modal_busy(&mut self.modal, true);
-                let dest2 = dest.clone();
-                Task::perform(
-                    crate::update::run_blocking(move || {
-                        if let Some(parent) = dest2.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
-                        }
-                        crate::git::clone(&url, &dest2).map_err(|e| e.to_string())?;
-                        Ok::<String, String>(dest2.to_string_lossy().into_owned())
-                    }),
-                    |r| Message::Modal(ModalMsg::CloneDone(r.and_then(|x| x))),
-                )
+                if let Some(Modal::Clone(form)) = self.modal.as_mut() {
+                    form.error = None;
+                }
+                self.clone_ui = CloneUiState {
+                    pending: true,
+                    running: false,
+                    url: crate::clone::sanitize_url(&url),
+                    destination: dest.display().to_string(),
+                    stage: "Starting clone".into(),
+                    detail: "Preparing destination…".into(),
+                    percent: Some(0),
+                };
+                Task::perform(async move { crate::clone::start(url, dest) }, |r| Message::CloneStarted(r))
+            }
+            ModalMsg::CloneCancelled => {
+                crate::clone::cancel();
+                if self.clone_ui.running && self.clone_ui.stage != "Cancelling…" {
+                    self.clone_ui.stage = "Cancelling…".into();
+                    self.clone_ui.detail = "Stopping the git process and cleaning up…".into();
+                }
+                Task::none()
             }
             ModalMsg::CloneDone(result) => match result {
                 Ok(path) => {
@@ -434,9 +550,6 @@ impl App {
                             set_modal_error(&mut self.modal, "Open a local repository first.".into());
                             return Task::none();
                         };
-                        let Some(git) = Some(crate::git::Git::new(&cur.path)) else {
-                            return Task::none();
-                        };
                         let mode = f.mode.clone();
                         let checkout = f.checkout;
                         let remote = matches!(mode, BranchFormMode::Rename(ref old) if old.starts_with("remote:"));
@@ -458,17 +571,36 @@ impl App {
                             }
                             Task::none()
                         } else {
-                            let _ = git;
                             let p = cur.path.clone();
+                            let db = self.db.clone();
+                            let action_label = match mode {
+                                BranchFormMode::Create => "Create branch",
+                                BranchFormMode::Rename(_) => "Rename branch",
+                                _ => "Branch operation",
+                            };
                             Task::perform(
                                 crate::update::run_blocking(move || {
                                     let g = crate::git::Git::new(&p);
-                                    match mode {
-                                        BranchFormMode::Create => g.create_branch(&name, None, checkout).map(|_| if checkout { format!("Created and switched to {name}.") } else { format!("Created branch {name}.") }),
-                                        BranchFormMode::Rename(old) => g.rename_branch(&old, &name).map(|_| format!("Renamed {old} to {name}.")),
-                                        _ => unreachable!(),
+                                    let outcome: Result<String, String> = match &mode {
+                                        BranchFormMode::Create => g
+                                            .create_branch(&name, None, checkout)
+                                            .map(|_| if checkout { format!("Created and switched to {name}.") } else { format!("Created branch {name}.") })
+                                            .map_err(|e| e.to_string()),
+                                        BranchFormMode::Rename(old) => g
+                                            .rename_branch(old, &name)
+                                            .map(|_| format!("Renamed {old} to {name}."))
+                                            .map_err(|e| e.to_string()),
+                                        _ => Err("Unsupported branch operation.".to_string()),
+                                    };
+                                    match &outcome {
+                                        Ok(msg) => {
+                                            let _ = crate::git_history::record_command(&db, &p, action_label, true, msg);
+                                        }
+                                        Err(e) => {
+                                            let _ = crate::git_history::record_command(&db, &p, action_label, false, e);
+                                        }
                                     }
-                                    .map_err(|e| e.to_string())
+                                    outcome
                                 }),
                                 |r| Message::Modal(ModalMsg::BranchDone { result: r.and_then(|x| x), remote: false }),
                             )
@@ -572,6 +704,77 @@ impl App {
                 }
                 Task::none()
             }
+            ModalMsg::ReleasePreviousTag(v) => {
+                if let Some(Modal::Release(f)) = self.modal.as_mut() {
+                    f.previous_tag = v;
+                }
+                Task::none()
+            }
+            ModalMsg::ReleaseGenerateNotes => {
+                let Some(Modal::Release(f)) = self.modal.clone() else {
+                    return Task::none();
+                };
+                if f.busy || f.generating_notes {
+                    return Task::none();
+                }
+                if f.tag.trim().is_empty() {
+                    set_modal_error(&mut self.modal, "Enter a tag name first so GitHub knows where the new release ends.".into());
+                    return Task::none();
+                }
+                let Some(gh) = self.api_client() else {
+                    set_modal_error(&mut self.modal, "Sign in to generate release notes.".into());
+                    return Task::none();
+                };
+                if let Some(Modal::Release(form)) = self.modal.as_mut() {
+                    form.generating_notes = true;
+                    form.error = None;
+                }
+                let (owner, repo, tag, target, prev) = (
+                    f.owner.clone(),
+                    f.repo.clone(),
+                    f.tag.trim().to_string(),
+                    f.target.trim().to_string(),
+                    f.previous_tag.trim().to_string(),
+                );
+                Task::perform(
+                    async move {
+                        let target = if target.is_empty() { None } else { Some(target.as_str()) };
+                        let prev = if prev.is_empty() { None } else { Some(prev.as_str()) };
+                        gh.generate_release_notes(&owner, &repo, &tag, target, prev).await.map_err(|e| e.user_message())
+                    },
+                    |r| Message::Modal(ModalMsg::ReleaseNotesGenerated(r)),
+                )
+            }
+            ModalMsg::ReleaseNotesGenerated(result) => {
+                match result {
+                    Ok(notes) => {
+                        if let Some(Modal::Release(form)) = self.modal.as_mut() {
+                            form.generating_notes = false;
+                            if form.name.trim().is_empty() && !notes.name.trim().is_empty() {
+                                form.name = notes.name.clone();
+                            }
+                            let generated = notes.body.trim();
+                            if !generated.is_empty() {
+                                if form.body.trim().is_empty() {
+                                    form.body = generated.to_string();
+                                } else {
+                                    form.body = format!("{}\n\n{generated}", form.body.trim_end());
+                                }
+                            }
+                            form.error = None;
+                        }
+                        self.toast_success("Release notes generated from commits and merged pull requests.");
+                        Task::none()
+                    }
+                    Err(e) => {
+                        if let Some(Modal::Release(form)) = self.modal.as_mut() {
+                            form.generating_notes = false;
+                        }
+                        set_modal_error(&mut self.modal, e);
+                        Task::none()
+                    }
+                }
+            }
             ModalMsg::ReleaseName(v) => {
                 if let Some(Modal::Release(f)) = self.modal.as_mut() {
                     f.name = v;
@@ -600,7 +803,7 @@ impl App {
                 let Some(Modal::Release(f)) = self.modal.clone() else {
                     return Task::none();
                 };
-                if f.busy {
+                if f.busy || f.generating_notes {
                     return Task::none();
                 }
                 if f.tag.trim().is_empty() {
@@ -1467,6 +1670,134 @@ impl App {
                         gh.delete_file(&owner, &repo, &p, &format!("Delete {p}"), &sha, branch).await.map(|_| format!("Deleted {p}.")).map_err(|e| e.user_message())
                     },
                     |r| Message::Remote(RemoteMsg::AdminActionDone(r)),
+                )
+            }
+            PendingAction::DeleteRemoteTrackingBranch { name } => {
+                let Some(cur) = self.local.current.clone() else {
+                    return Task::none();
+                };
+                let n = name.clone();
+                crate::update::local::git_task(
+                    cur.path,
+                    move |g| g.delete_remote_tracking_branch(&n).map(|_| format!("Deleted remote-tracking branch {n}.")).map_err(|e| e.to_string()),
+                    |r| Message::Local(LocalMsg::OpDone { label: "Delete remote-tracking branch".into(), result: r, reload: true }),
+                )
+            }
+            PendingAction::DeleteReleaseAsset { owner, repo, asset_id } => {
+                let Some(gh) = self.api_client() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        gh.delete_release_asset(&owner, &repo, asset_id)
+                            .await
+                            .map(|_| "Release asset deleted.".to_string())
+                            .map_err(|e| e.user_message())
+                    },
+                    |r| Message::Remote(RemoteMsg::ReleaseAssetActionDone(r)),
+                )
+            }
+            PendingAction::DeleteLocalTemplate { id } => {
+                let result = self.db.local_template_delete(id).map(|_| "Custom template deleted.".to_string());
+                Task::done(Message::Templates(TemplatesMsg::CustomDeleted(result)))
+            }
+            PendingAction::ClearGitHistory => {
+                let result = self.db.git_history_clear();
+                Task::done(Message::GitHistory(GitHistoryMsg::Cleared(result)))
+            }
+            PendingAction::DisconnectCloudflare { id, label } => {
+                let row = self.db.cloudflare_credentials().into_iter().find(|c| c.id == id);
+                let Some(row) = row else {
+                    self.toast_error("The selected Cloudflare connection no longer exists.");
+                    return Task::none();
+                };
+                let token_ref = row.token_ref.clone();
+                let db = self.db.clone();
+                self.cloudflare.busy = true;
+                Task::perform(
+                    async move {
+                        crate::update::run_blocking(move || {
+                            crate::cloudflare::delete_token(&token_ref)?;
+                            db.cloudflare_credential_remove(id)?;
+                            Ok::<(), String>(())
+                        })
+                        .await??;
+                        Ok::<String, String>(format!("Disconnected {label}."))
+                    },
+                    move |r| {
+                        Message::Cloudflare(CloudflareMsg::Disconnected(match r {
+                            Ok(msg) => Ok((id, msg)),
+                            Err(e) => Err(e),
+                        }))
+                    },
+                )
+            }
+            PendingAction::DeleteDnsRecord { zone_id, record_id, name } => {
+                let Some(client) = self.cloudflare.client.clone() else {
+                    self.toast_error("Connect a Cloudflare account first.");
+                    return Task::none();
+                };
+                self.cloudflare.busy = true;
+                Task::perform(
+                    async move {
+                        client
+                            .delete_dns_record(&zone_id, &record_id)
+                            .await
+                            .map(|_| format!("Deleted DNS record {name}."))
+                            .map_err(cf_err_msg)
+                    },
+                    |r| Message::Cloudflare(CloudflareMsg::ActionDone(r)),
+                )
+            }
+            PendingAction::DeleteCloudflareWorker { account_id, name } => {
+                let Some(client) = self.cloudflare.client.clone() else {
+                    self.toast_error("Connect a Cloudflare account first.");
+                    return Task::none();
+                };
+                self.cloudflare.busy = true;
+                Task::perform(
+                    async move {
+                        client
+                            .delete_worker(&account_id, &name)
+                            .await
+                            .map(|_| format!("Deleted Worker {name}."))
+                            .map_err(cf_err_msg)
+                    },
+                    |r| Message::Cloudflare(CloudflareMsg::ActionDone(r)),
+                )
+            }
+            PendingAction::DeleteCloudflarePagesProject { account_id, name } => {
+                let Some(client) = self.cloudflare.client.clone() else {
+                    self.toast_error("Connect a Cloudflare account first.");
+                    return Task::none();
+                };
+                self.cloudflare.busy = true;
+                Task::perform(
+                    async move {
+                        client
+                            .delete_pages_project(&account_id, &name)
+                            .await
+                            .map(|_| format!("Deleted Pages project {name}."))
+                            .map_err(cf_err_msg)
+                    },
+                    |r| Message::Cloudflare(CloudflareMsg::ActionDone(r)),
+                )
+            }
+            PendingAction::DeleteCloudflareTunnel { account_id, tunnel_id, name } => {
+                let Some(client) = self.cloudflare.client.clone() else {
+                    self.toast_error("Connect a Cloudflare account first.");
+                    return Task::none();
+                };
+                self.cloudflare.busy = true;
+                Task::perform(
+                    async move {
+                        client
+                            .delete_tunnel(&account_id, &tunnel_id)
+                            .await
+                            .map(|_| format!("Deleted tunnel {name}."))
+                            .map_err(cf_err_msg)
+                    },
+                    |r| Message::Cloudflare(CloudflareMsg::ActionDone(r)),
                 )
             }
             PendingAction::ForcePush => {

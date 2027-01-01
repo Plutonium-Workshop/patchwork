@@ -92,6 +92,42 @@ pub struct AlertRow {
     pub read: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct GitCommandRow {
+    pub id: i64,
+    pub repo_path: String,
+    pub repo_name: String,
+    pub command: String,
+    pub invocation: String,
+    pub success: bool,
+    pub output: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CloudflareCredentialRow {
+    pub id: i64,
+    pub label: String,
+    pub token_ref: String,
+    pub token_id: String,
+    pub status: String,
+    pub account_label: String,
+    pub added_at: i64,
+    pub last_checked_at: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LocalTemplateRow {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub readme: String,
+    pub gitignore: String,
+    pub license: String,
+    pub extra_files_json: String,
+    pub created_at: i64,
+}
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY,
@@ -156,7 +192,38 @@ CREATE TABLE IF NOT EXISTS alerts (
     created_at INTEGER NOT NULL,
     read INTEGER NOT NULL DEFAULT 0
 );
-PRAGMA user_version = 1;
+CREATE TABLE IF NOT EXISTS git_command_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_path TEXT NOT NULL,
+    repo_name TEXT NOT NULL,
+    command TEXT NOT NULL,
+    invocation TEXT NOT NULL DEFAULT '',
+    success INTEGER NOT NULL,
+    output TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_git_history_created ON git_command_history(created_at DESC);
+CREATE TABLE IF NOT EXISTS cloudflare_credentials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    token_ref TEXT NOT NULL UNIQUE,
+    token_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    account_label TEXT NOT NULL DEFAULT '',
+    added_at INTEGER NOT NULL,
+    last_checked_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS local_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    readme TEXT NOT NULL DEFAULT '',
+    gitignore TEXT NOT NULL DEFAULT '',
+    license TEXT NOT NULL DEFAULT 'MIT',
+    extra_files_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL
+);
+PRAGMA user_version = 2;
 "#;
 
 fn now() -> i64 {
@@ -550,6 +617,232 @@ impl Db {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
+
+    // ---------- git command history ----------
+
+    pub fn git_history_add(&self, repo_path: &str, repo_name: &str, command: &str, invocation: &str, success: bool, output: &str) -> Result<i64, String> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO git_command_history (repo_path, repo_name, command, invocation, success, output, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![repo_path, repo_name, command, invocation, success as i64, output, now()],
+        )
+        .map_err(|e| format!("Could not save Git history: {e}"))?;
+        let id = conn.last_insert_rowid();
+        // Keep the history bounded so the local database does not grow without limit.
+        let _ = conn.execute(
+            "DELETE FROM git_command_history WHERE id NOT IN (SELECT id FROM git_command_history ORDER BY created_at DESC, id DESC LIMIT 2000)",
+            [],
+        );
+        Ok(id)
+    }
+
+    fn git_history_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GitCommandRow> {
+        Ok(GitCommandRow {
+            id: r.get(0)?,
+            repo_path: r.get(1)?,
+            repo_name: r.get(2)?,
+            command: r.get(3)?,
+            invocation: r.get(4)?,
+            success: r.get::<_, i64>(5)? != 0,
+            output: r.get(6)?,
+            created_at: r.get(7)?,
+        })
+    }
+
+    /// Lists recorded Git operations, newest first. `status` is "all", "success" or "failed".
+    pub fn git_history_list(&self, limit: usize, query: &str, status: &str) -> Vec<GitCommandRow> {
+        let limit = limit.clamp(1, 500) as i64;
+        let trimmed = query.trim();
+        let pattern = format!("%{}%", escape_like(trimmed));
+        let status_sql = match status {
+            "success" => " AND success = 1",
+            "failed" => " AND success = 0",
+            _ => "",
+        };
+        let sql = format!(
+            "SELECT id, repo_path, repo_name, command, invocation, success, output, created_at
+             FROM git_command_history
+             WHERE (command LIKE ?1 ESCAPE '\\' OR invocation LIKE ?1 ESCAPE '\\'
+                    OR repo_name LIKE ?1 ESCAPE '\\' OR repo_path LIKE ?1 ESCAPE '\\'
+                    OR output LIKE ?1 ESCAPE '\\'){status_sql}
+             ORDER BY created_at DESC, id DESC LIMIT ?2"
+        );
+        let conn = self.lock();
+        let mut stmt = match conn.prepare(&sql) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map(params![pattern, limit], Self::git_history_row);
+        match rows {
+            Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn git_history_get(&self, id: i64) -> Option<GitCommandRow> {
+        self.lock()
+            .query_row(
+                "SELECT id, repo_path, repo_name, command, invocation, success, output, created_at
+                 FROM git_command_history WHERE id = ?1",
+                params![id],
+                Self::git_history_row,
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn git_history_clear(&self) -> Result<(), String> {
+        self.lock()
+            .execute("DELETE FROM git_command_history", [])
+            .map(|_| ())
+            .map_err(|e| format!("Could not clear Git history: {e}"))
+    }
+
+    // ---------- Cloudflare credential metadata ----------
+
+    pub fn cloudflare_credentials(&self) -> Vec<CloudflareCredentialRow> {
+        let conn = self.lock();
+        let mut stmt = match conn.prepare(
+            "SELECT id, label, token_ref, token_id, status, account_label, added_at, last_checked_at
+             FROM cloudflare_credentials ORDER BY added_at ASC, id ASC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok(CloudflareCredentialRow {
+                id: r.get(0)?,
+                label: r.get(1)?,
+                token_ref: r.get(2)?,
+                token_id: r.get(3)?,
+                status: r.get(4)?,
+                account_label: r.get(5)?,
+                added_at: r.get(6)?,
+                last_checked_at: r.get(7)?,
+            })
+        });
+        match rows {
+            Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn cloudflare_credential_add(&self, label: &str, token_ref: &str, token_id: &str, status: &str, account_label: &str) -> Result<i64, String> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO cloudflare_credentials (label, token_ref, token_id, status, account_label, added_at, last_checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+            params![label.trim(), token_ref, token_id, status, account_label, now()],
+        )
+        .map_err(|e| {
+            if e.to_string().contains("UNIQUE") {
+                "A Cloudflare connection with that identifier already exists.".to_string()
+            } else {
+                format!("Could not save Cloudflare connection: {e}")
+            }
+        })?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn cloudflare_credential_update(&self, id: i64, label: &str, token_id: &str, status: &str, account_label: &str, last_checked_at: i64) -> Result<(), String> {
+        self.lock()
+            .execute(
+                "UPDATE cloudflare_credentials SET label = ?1, token_id = ?2, status = ?3, account_label = ?4, last_checked_at = ?5 WHERE id = ?6",
+                params![label.trim(), token_id, status, account_label, last_checked_at, id],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("Could not update Cloudflare connection: {e}"))
+    }
+
+    pub fn cloudflare_credential_update_status(&self, id: i64, status: &str, last_checked_at: i64) -> Result<(), String> {
+        self.lock()
+            .execute(
+                "UPDATE cloudflare_credentials SET status = ?1, last_checked_at = ?2 WHERE id = ?3",
+                params![status, last_checked_at, id],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("Could not update Cloudflare connection: {e}"))
+    }
+
+    pub fn cloudflare_credential_remove(&self, id: i64) -> Result<(), String> {
+        self.lock()
+            .execute("DELETE FROM cloudflare_credentials WHERE id = ?1", params![id])
+            .map(|_| ())
+            .map_err(|e| format!("Could not remove Cloudflare connection: {e}"))
+    }
+
+    // ---------- local templates ----------
+
+    pub fn local_templates(&self) -> Vec<LocalTemplateRow> {
+        let conn = self.lock();
+        let mut stmt = match conn.prepare(
+            "SELECT id, name, description, readme, gitignore, license, extra_files_json, created_at
+             FROM local_templates ORDER BY created_at ASC, id ASC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok(LocalTemplateRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                readme: r.get(3)?,
+                gitignore: r.get(4)?,
+                license: r.get(5)?,
+                extra_files_json: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        });
+        match rows {
+            Ok(iter) => iter.filter_map(|r| r.ok()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn local_template_save(&self, row: &LocalTemplateRow) -> Result<i64, String> {
+        let conn = self.lock();
+        if row.id <= 0 {
+            let created_at = if row.created_at > 0 { row.created_at } else { now() };
+            conn.execute(
+                "INSERT INTO local_templates (name, description, readme, gitignore, license, extra_files_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![row.name.trim(), row.description, row.readme, row.gitignore, row.license, row.extra_files_json, created_at],
+            )
+            .map_err(|e| format!("Could not save template: {e}"))?;
+            Ok(conn.last_insert_rowid())
+        } else {
+            conn.execute(
+                "UPDATE local_templates SET name = ?1, description = ?2, readme = ?3, gitignore = ?4, license = ?5, extra_files_json = ?6 WHERE id = ?7",
+                params![row.name.trim(), row.description, row.readme, row.gitignore, row.license, row.extra_files_json, row.id],
+            )
+            .map_err(|e| format!("Could not save template: {e}"))?;
+            Ok(row.id)
+        }
+    }
+
+    pub fn local_template_delete(&self, id: i64) -> Result<(), String> {
+        self.lock()
+            .execute("DELETE FROM local_templates WHERE id = ?1", params![id])
+            .map(|_| ())
+            .map_err(|e| format!("Could not delete template: {e}"))
+    }
+}
+
+fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for ch in input.chars() {
+        match ch {
+            '%' | '_' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -685,5 +978,84 @@ mod tests {
         assert!(list[0].pinned);
         db.local_remove("C:/src/a").unwrap();
         assert_eq!(db.local_list().len(), 1);
+    }
+
+    #[test]
+    fn git_history_add_list_filter_and_clear() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.git_history_add("C:/src/one", "one", "Fetch", "git fetch --prune", true, "From github.com\nup to date").unwrap();
+        let b = db.git_history_add("C:/src/two", "two", "Push", "git push", false, "remote: permission denied").unwrap();
+        assert!(a > 0 && b > a);
+        assert_eq!(db.git_history_list(10, "", "all").len(), 2);
+        // Newest first.
+        assert_eq!(db.git_history_list(10, "", "all")[0].command, "Push");
+        let ok = db.git_history_list(10, "", "success");
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].command, "Fetch");
+        let failed = db.git_history_list(10, "", "failed");
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].repo_name, "two");
+        // Search covers command, repo and output, case-insensitively.
+        assert_eq!(db.git_history_list(10, "permission", "all").len(), 1);
+        assert_eq!(db.git_history_list(10, "FETCH", "all").len(), 1);
+        assert_eq!(db.git_history_list(10, "src/one", "all").len(), 1);
+        assert!(db.git_history_list(10, "nomatch", "all").is_empty());
+        // LIKE wildcards in the query are treated literally.
+        assert!(db.git_history_list(10, "%", "all").is_empty());
+        assert_eq!(db.git_history_get(a).unwrap().repo_path, "C:/src/one");
+        assert!(db.git_history_get(9999).is_none());
+        db.git_history_clear().unwrap();
+        assert!(db.git_history_list(10, "", "all").is_empty());
+    }
+
+    #[test]
+    fn cloudflare_credentials_roundtrip() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.cloudflare_credential_add("Personal", "cloudflare-1", "tok-1", "ok", "Personal Account").unwrap();
+        let rows = db.cloudflare_credentials();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "Personal");
+        assert_eq!(rows[0].token_ref, "cloudflare-1");
+        assert!(rows[0].last_checked_at == 0);
+        assert!(db.cloudflare_credential_add("Duplicate", "cloudflare-1", "", "", "").is_err());
+        db.cloudflare_credential_update(id, "Work", "tok-2", "ok", "Work Account", 123).unwrap();
+        let rows = db.cloudflare_credentials();
+        assert_eq!(rows[0].label, "Work");
+        assert_eq!(rows[0].token_id, "tok-2");
+        assert_eq!(rows[0].account_label, "Work Account");
+        assert_eq!(rows[0].last_checked_at, 123);
+        db.cloudflare_credential_update_status(id, "error", 456).unwrap();
+        let rows = db.cloudflare_credentials();
+        assert_eq!(rows[0].status, "error");
+        assert_eq!(rows[0].last_checked_at, 456);
+        db.cloudflare_credential_remove(id).unwrap();
+        assert!(db.cloudflare_credentials().is_empty());
+    }
+
+    #[test]
+    fn local_templates_save_update_delete() {
+        let db = Db::open_in_memory().unwrap();
+        let mut row = LocalTemplateRow {
+            name: "My Template".into(),
+            description: "Custom starter".into(),
+            readme: "# Hi".into(),
+            gitignore: "target/\n".into(),
+            license: "MIT".into(),
+            extra_files_json: "[]".into(),
+            ..Default::default()
+        };
+        let id = db.local_template_save(&row).unwrap();
+        assert!(id > 0);
+        assert_eq!(db.local_templates().len(), 1);
+        row.id = id;
+        row.name = "Renamed".into();
+        row.readme = "# Updated".into();
+        assert_eq!(db.local_template_save(&row).unwrap(), id);
+        let saved = db.local_templates();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "Renamed");
+        assert_eq!(saved[0].readme, "# Updated");
+        db.local_template_delete(id).unwrap();
+        assert!(db.local_templates().is_empty());
     }
 }

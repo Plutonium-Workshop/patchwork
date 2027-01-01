@@ -28,10 +28,10 @@ pub fn view(app: &App) -> Option<El<'_>> {
         Modal::CreateRepo(f) => create_repo_view(c, f),
         Modal::NewIssue(f) => new_issue_view(c, f),
         Modal::NewPull(f) => new_pull_view(c, f),
-        Modal::Clone(f) => clone_view(c, f, &app.settings.clone_dir),
+        Modal::Clone(f) => clone_view(c, f, &app.settings.clone_dir, &app.clone_ui),
         Modal::Branch(f) => branch_view(c, f),
         Modal::Workspace(f) => workspace_view(c, f),
-        Modal::Release(f) => release_view(c, f),
+        Modal::Release(f) => release_view(c, f, &app.remote.tags, &app.remote.branches),
         Modal::Label(f) => label_view(c, f),
         Modal::Milestone(f) => milestone_view(c, f),
         Modal::Gist(f) => gist_view(c, f),
@@ -276,12 +276,53 @@ fn new_pull_view<'a>(c: &'a Colors, f: &'a NewPullForm) -> El<'a> {
 
 // ---------- Clone ----------
 
-fn clone_view<'a>(c: &'a Colors, f: &'a CloneForm, default_dir: &'a str) -> El<'a> {
+fn clone_view<'a>(c: &'a Colors, f: &'a CloneForm, default_dir: &'a str, clone_ui: &'a CloneUiState) -> El<'a> {
+    let active = clone_ui.running || clone_ui.pending || f.busy;
+    if active {
+        let mut col = Column::new().spacing(12).width(Length::Fill)
+            .push(
+                Row::new()
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .push(common::icons::icon("download", 16.0, c.accent))
+                    .push(common::h3(c, "Cloning repository"))
+                    .push(common::hfill())
+                    .push(common::badge(c, if clone_ui.running { "Running" } else { "Starting" }, BadgeKind::Info)),
+            )
+            .push(common::kv(c, "Repository", if clone_ui.url.is_empty() { f.url.clone() } else { clone_ui.url.clone() }))
+            .push(common::kv(c, "Destination", clone_ui.destination.clone()))
+            .push(common::kv(c, "Status", if clone_ui.stage.is_empty() { "Starting clone".to_string() } else { clone_ui.stage.clone() }));
+        if let Some(pct) = clone_ui.percent {
+            let progress = iced::widget::progress_bar(0.0..=100.0, pct as f32)
+                .style(move |_t| iced::widget::progress_bar::Style {
+                    background: iced::Background::Color(c.elevated),
+                    bar: iced::Background::Color(c.accent),
+                    border: iced::Border { color: c.border, width: 1.0, radius: 4.0.into() },
+                });
+            col = col.push(Row::new().spacing(8).align_y(Alignment::Center)
+                .push(container(progress).width(Length::Fill))
+                .push(common::mono(c, format!("{pct}%"), 12.0)));
+        }
+        if !clone_ui.detail.is_empty() {
+            col = col.push(common::small(c, clone_ui.detail.as_str()));
+        }
+        col = col.push(common::small(c, "Git runs in the background, so the window stays responsive. Cancel stops the git process and removes an incomplete destination folder created by this clone."));
+        col = finish_error(col, c, &f.error);
+        col = col.push(actions(c, vec![button_kind(c, "Cancel clone", Some(wrap(ModalMsg::CloneCancelled)), ButtonKind::Danger)]));
+        return common::modal(c, "Clone repository", 560.0, col.into());
+    }
     let dest_hint = if default_dir.trim().is_empty() {
         "Leave empty to pick the folder from your settings.".to_string()
     } else {
         format!("Leave empty to use {default_dir}")
     };
+    let folder = if f.folder_name.trim().is_empty() {
+        f.url.trim().trim_end_matches('/').trim_end_matches(".git").rsplit('/').next().unwrap_or("repository").to_string()
+    } else {
+        f.folder_name.trim().to_string()
+    };
+    let dest_dir = if f.dest_dir.trim().is_empty() { default_dir.trim() } else { f.dest_dir.trim() };
+    let destination = if dest_dir.is_empty() { format!("{folder} (in your default clone folder)") } else { format!("{dest_dir}/{folder}").replace('\\', "/") };
     let col = Column::new()
         .spacing(12)
         .width(Length::Fill)
@@ -297,18 +338,14 @@ fn clone_view<'a>(c: &'a Colors, f: &'a CloneForm, default_dir: &'a str) -> El<'
             input(c, "Destination folder (optional)", f.dest_dir.as_str(), ModalMsg::CloneDest),
             Some(dest_hint.as_str()),
         ))
-        .push(common::kv(
-            c,
-            "Folder name",
-            if f.folder_name.trim().is_empty() {
-                "Derived from the repository URL".to_string()
-            } else {
-                f.folder_name.clone()
-            },
-        ));
+        .push(common::kv(c, "Destination preview", destination));
     let col = finish_error(col, c, &f.error);
     let body = col.push(actions(c, vec![cancel(c, "Cancel"), submit(c, "Clone repository", f.busy, ModalMsg::CloneSubmit)]));
     common::modal(c, "Clone repository", 560.0, body.into())
+}
+
+fn button_kind<'a>(c: &Colors, label_text: &str, msg: Option<Message>, kind: ButtonKind) -> El<'a> {
+    common::btn(c, label_text, msg, kind)
 }
 
 // ---------- Branch / tag ----------
@@ -388,11 +425,11 @@ fn workspace_view<'a>(c: &'a Colors, f: &'a WorkspaceForm) -> El<'a> {
 
 // ---------- Release ----------
 
-fn release_view<'a>(c: &'a Colors, f: &'a ReleaseForm) -> El<'a> {
+fn release_view<'a>(c: &'a Colors, f: &'a ReleaseForm, tags: &'a Load<Vec<crate::github::types::Tag>>, branches: &'a Load<Vec<crate::github::types::Branch>>) -> El<'a> {
     let editing = f.id.is_some();
     let title = if editing { "Edit release".to_string() } else if f.owner.is_empty() { "New release".to_string() } else { format!("New release · {}/{}", f.owner, f.repo) };
     let submit_text = if editing { "Save release" } else if f.draft { "Save draft release" } else { "Publish release" };
-    let col = Column::new()
+    let mut col = Column::new()
         .spacing(12)
         .width(Length::Fill)
         .push(field(
@@ -400,28 +437,75 @@ fn release_view<'a>(c: &'a Colors, f: &'a ReleaseForm) -> El<'a> {
             "Tag",
             input(c, "v1.0.0", f.tag.as_str(), ModalMsg::ReleaseTag),
             Some("An existing tag, or a new tag created at the target branch or commit."),
-        ))
-        .push(field(
+        ));
+    if let Some(list) = tags.ready() {
+        let names: Vec<String> = list.iter().map(|t| t.name.clone()).collect();
+        if !names.is_empty() {
+            let mut chips = Row::new().spacing(6).align_y(Alignment::Center).push(common::small(c, "Existing tags:"));
+            for n in names.into_iter().take(8) {
+                let label = n.clone();
+                chips = chips.push(common::btn_sm(c, label.as_str(), Some(wrap(ModalMsg::ReleaseTag(n))), ButtonKind::Ghost));
+            }
+            col = col.push(chips);
+        }
+    }
+    col = col.push(field(
+        c,
+        "Target branch or commit",
+        input(c, "main (optional)", f.target.as_str(), ModalMsg::ReleaseTarget),
+        Some("Used when the tag does not exist yet. Defaults to the repository default branch."),
+    ));
+    if let Some(list) = branches.ready() {
+        let names: Vec<String> = list.iter().map(|b| b.name.clone()).collect();
+        if !names.is_empty() {
+            let mut chips = Row::new().spacing(6).align_y(Alignment::Center).push(common::small(c, "Branches:"));
+            for n in names.into_iter().take(8) {
+                let label = n.clone();
+                chips = chips.push(common::btn_sm(c, label.as_str(), Some(wrap(ModalMsg::ReleaseTarget(n))), ButtonKind::Ghost));
+            }
+            col = col.push(chips);
+        }
+    }
+    col = col.push(field(
+        c,
+        "Release title",
+        input(c, "Release title (optional)", f.name.as_str(), ModalMsg::ReleaseName),
+        None,
+    ));
+    col = col.push(field(
+        c,
+        "Release notes",
+        input(c, "Describe the release (Markdown supported)", f.body.as_str(), ModalMsg::ReleaseBody),
+        Some("Rendered as Markdown on GitHub. Use Generate release notes to fill title and body from commits and merged pull requests since the previous release."),
+    ));
+    col = col.push(field(
+        c,
+        "Previous tag (optional, for generated notes)",
+        input(c, "Previous release tag, for example v0.1.4 (optional)", f.previous_tag.as_str(), ModalMsg::ReleasePreviousTag),
+        Some("GitHub compares this tag with the new tag. Leave empty to let GitHub choose the previous release."),
+    ));
+    let mut note_row = Row::new().spacing(8).align_y(Alignment::Center)
+        .push(common::btn_icon(
             c,
-            "Target branch or commit",
-            input(c, "main (optional)", f.target.as_str(), ModalMsg::ReleaseTarget),
-            Some("Used when the tag does not exist yet. Defaults to the repository default branch."),
+            "zap",
+            Some(if f.generating_notes { "Generating release notes…" } else { "Generate release notes" }),
+            if f.generating_notes || f.busy || f.tag.trim().is_empty() { None } else { Some(wrap(ModalMsg::ReleaseGenerateNotes)) },
+            ButtonKind::Secondary,
         ))
-        .push(field(c, "Release title", input(c, "Release title (optional)", f.name.as_str(), ModalMsg::ReleaseName), None))
-        .push(field(
-            c,
-            "Release notes",
-            input(c, "Describe the release (Markdown supported)", f.body.as_str(), ModalMsg::ReleaseBody),
-            Some("Rendered as Markdown on GitHub. This field is single-line."),
-        ))
-        .push(Row::new()
-            .spacing(18)
-            .align_y(Alignment::Center)
-            .push(check(c, "Draft release", f.draft, ModalMsg::ReleaseDraft))
-            .push(check(c, "Pre-release", f.prerelease, ModalMsg::ReleasePrerelease)));
+        .push(common::small(c, if f.tag.trim().is_empty() { "Enter a tag first to enable note generation." } else { "Uses GitHub's generated release notes API for the tag and optional previous tag." }));
+    if f.generating_notes {
+        note_row = note_row.push(common::small(c, "Working…"));
+    }
+    col = col.push(note_row);
+    col = col.push(Row::new()
+        .spacing(18)
+        .align_y(Alignment::Center)
+        .push(check(c, "Draft release", f.draft, ModalMsg::ReleaseDraft))
+        .push(check(c, "Pre-release", f.prerelease, ModalMsg::ReleasePrerelease)));
     let col = finish_error(col, c, &f.error);
-    let body = col.push(actions(c, vec![cancel(c, "Cancel"), submit(c, submit_text, f.busy, ModalMsg::ReleaseSubmit)]));
-    common::modal(c, title.as_str(), 580.0, body.into())
+    let busy = f.busy || f.generating_notes;
+    let body = col.push(actions(c, vec![cancel(c, "Cancel"), submit(c, submit_text, busy, ModalMsg::ReleaseSubmit)]));
+    common::modal(c, title.as_str(), 600.0, body.into())
 }
 
 // ---------- Label ----------
