@@ -1,0 +1,1022 @@
+//! Local Git workspace: repository switcher, changes/stage/discard/commit, branches,
+//! stashes, remotes/tags and Git identity. Every action runs real `git` through `update_local`.
+
+use crate::app::App;
+use crate::git::{BranchInfo, ChangedFile, DiffLineKind, FileDiff, InProgress, RemoteInfo, RepoStatus, StashEntry, TagInfo};
+use crate::message::Message;
+use crate::db::LocalRepoRow;
+use crate::state::{CommandId, Load, LocalDiffSource, LocalDiffView, LocalMsg, LocalTab, SettingsSection};
+use crate::theme::Colors;
+use crate::ui::common::{self, *};
+use crate::ui::style::{self, BadgeKind, ButtonKind};
+use iced::widget::text::Wrapping;
+use iced::widget::{button, container, text, Column, Row};
+use iced::{Alignment, Color, Font, Length};
+
+const SEMI: Font = Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT };
+
+fn lmsg(m: LocalMsg) -> Message {
+    Message::Local(m)
+}
+
+fn short(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
+// ---------- Entry point ----------
+
+pub fn view(app: &App) -> El<'_> {
+    if app.local.current.is_none() {
+        local_home(app)
+    } else {
+        local_repo_view(app)
+    }
+}
+
+// ---------- No repository open: recent list + add/clone ----------
+
+fn local_home<'a>(app: &'a App) -> El<'a> {
+    let c = &app.colors;
+    let actions = vec![
+        btn_icon(c, "refresh", Some("Refresh"), Some(lmsg(LocalMsg::RefreshList)), ButtonKind::Ghost),
+        btn_icon(c, "folder-open", Some("Add existing repository"), Some(lmsg(LocalMsg::AddExisting)), ButtonKind::Secondary),
+        btn_icon(c, "download", Some("Clone repository"), Some(lmsg(LocalMsg::ShowCloneDialog)), ButtonKind::Primary),
+    ];
+    let list: Vec<LocalRepoRow> = app.local.repo_list.clone();
+    let body: El<'a> = if list.is_empty() {
+        Column::new()
+            .spacing(10)
+            .width(Length::Fill)
+            .align_x(Alignment::Center)
+            .push(empty(
+                c,
+                "repo",
+                "No local repositories yet",
+                "Add a Git repository from this computer, or clone one from a URL. Repositories you open are listed here; their files stay where they are on disk.",
+            ))
+            .push(
+                Row::new()
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .push(btn_icon(c, "folder-open", Some("Add existing repository"), Some(lmsg(LocalMsg::AddExisting)), ButtonKind::Secondary))
+                    .push(btn_icon(c, "download", Some("Clone repository"), Some(lmsg(LocalMsg::ShowCloneDialog)), ButtonKind::Primary)),
+            )
+            .into()
+    } else {
+        let mut col = Column::new().spacing(8).width(Length::Fill);
+        for r in &list {
+            col = col.push(local_repo_row(c, r));
+        }
+        col.into()
+    };
+    page(c, "Local", Some("Git repositories on this computer"), actions, body)
+}
+
+fn local_repo_row<'a>(c: &Colors, r: &LocalRepoRow) -> El<'a> {
+    let cc = *c;
+    let mut title = Row::new().spacing(8).align_y(Alignment::Center)
+        .push(text(r.name.clone()).size(14).color(c.text).font(SEMI));
+    if r.pinned {
+        title = title.push(badge(c, "Pinned", BadgeKind::Accent));
+    }
+    title = title.push(small(c, format!("opened {}", crate::util::relative_time_now(r.last_opened))));
+    let info = Column::new()
+        .spacing(2)
+        .width(Length::Fill)
+        .push(title)
+        .push(text(r.path.clone()).size(11.5).color(c.text_muted).font(MONO));
+    let row = Row::new()
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .push(icons::icon("folder", 18.0, c.accent))
+        .push(container(info).width(Length::Fill))
+        .push(btn_sm(c, "Open", Some(lmsg(LocalMsg::OpenRepo(r.path.clone()))), ButtonKind::Primary))
+        .push(btn_sm(
+            c,
+            if r.pinned { "Unpin" } else { "Pin" },
+            Some(lmsg(LocalMsg::TogglePin(r.path.clone()))),
+            ButtonKind::Ghost,
+        ))
+        .push(btn_sm(c, "Remove", Some(lmsg(LocalMsg::RemoveRepo(r.path.clone()))), ButtonKind::Ghost));
+    container(row)
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(move |_t| style::elevated(&cc))
+        .into()
+}
+
+// ---------- Repository picker ----------
+
+#[derive(Clone, PartialEq)]
+struct RepoPick {
+    path: String,
+    label: String,
+}
+
+impl std::fmt::Display for RepoPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn repo_picker<'a>(app: &'a App) -> El<'a> {
+    let c = &app.colors;
+    let cur_path = app
+        .local
+        .current
+        .as_ref()
+        .map(|r| r.path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut options: Vec<RepoPick> = app
+        .local
+        .repo_list
+        .iter()
+        .map(|r| RepoPick { path: r.path.clone(), label: format!("{}  ({})", r.name, r.path) })
+        .collect();
+    if !cur_path.is_empty() && !options.iter().any(|o| o.path == cur_path) {
+        if let Some(cur) = &app.local.current {
+            options.insert(0, RepoPick { path: cur_path.clone(), label: format!("{}  ({})", cur.name, cur_path) });
+        }
+    }
+    let selected = options.iter().find(|o| o.path == cur_path).cloned();
+    pick(c, options, selected, "Switch repository", |p: RepoPick| Message::Local(LocalMsg::OpenRepo(p.path)))
+}
+
+// ---------- Small shared pieces ----------
+
+fn notice<'a>(c: &Colors, kind: BadgeKind, msg: &str) -> El<'a> {
+    let fg = badge_fg(c, kind);
+    let row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("info", 15.0, fg))
+        .push(text(msg.to_string()).size(13).color(c.text).wrapping(Wrapping::Word));
+    container(row)
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(move |_t| container::Style {
+            background: Some(iced::Background::Color(Color { a: 0.12, ..fg })),
+            border: iced::Border { color: Color { a: 0.45, ..fg }, width: 1.0, radius: 7.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn status_line<'a>(c: &Colors, s: &RepoStatus) -> El<'a> {
+    let mut row = Row::new().spacing(8).align_y(Alignment::Center);
+    if s.detached {
+        row = row.push(badge(c, "Detached HEAD", BadgeKind::Warning));
+        if !s.branch.is_empty() {
+            row = row.push(small(c, format!("at {}", short(&s.branch))));
+        }
+    } else if s.branch.is_empty() {
+        row = row.push(badge(c, "No branch", BadgeKind::Neutral));
+    } else {
+        row = row.push(badge(c, s.branch.clone(), BadgeKind::Accent));
+    }
+    if let Some(up) = &s.upstream {
+        row = row.push(small(c, format!("tracking {up}")));
+    } else if !s.initial && !s.detached {
+        row = row.push(badge(c, "Not published", BadgeKind::Warning));
+    }
+    if s.ahead > 0 {
+        row = row.push(badge(c, format!("{} ahead", s.ahead), BadgeKind::Info));
+    }
+    if s.behind > 0 {
+        row = row.push(badge(c, format!("{} behind", s.behind), BadgeKind::Warning));
+    }
+    if s.initial {
+        row = row.push(badge(c, "No commits yet", BadgeKind::Neutral));
+    }
+    if s.is_clean() {
+        row = row.push(badge(c, "Working tree clean", BadgeKind::Success));
+    } else {
+        row = row.push(badge(c, format!("{} changed file(s)", s.files.len()), BadgeKind::Warning));
+    }
+    row.into()
+}
+
+fn op_banner<'a>(c: &Colors, op: InProgress, conflicts: usize) -> El<'a> {
+    let cc = *c;
+    let mut top = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("alert", 16.0, c.warning))
+        .push(text(op.label().to_string()).size(13).color(c.text).font(SEMI))
+        .push(hfill());
+    match op {
+        InProgress::Merge => {
+            top = top.push(btn_sm(c, "Continue merge", Some(lmsg(LocalMsg::ContinueMerge)), ButtonKind::Primary));
+            top = top.push(btn_sm(c, "Abort merge", Some(lmsg(LocalMsg::AbortOperation)), ButtonKind::Danger));
+        }
+        InProgress::Rebase => {
+            top = top.push(btn_sm(c, "Continue rebase", Some(lmsg(LocalMsg::ContinueRebase)), ButtonKind::Primary));
+            top = top.push(btn_sm(c, "Abort rebase", Some(lmsg(LocalMsg::AbortOperation)), ButtonKind::Danger));
+        }
+        InProgress::CherryPick | InProgress::Revert => {
+            top = top.push(small(
+                c,
+                "Finish or abort a cherry-pick or revert in the integrated terminal (git cherry-pick --continue/--abort, git revert --continue/--abort).",
+            ));
+        }
+    }
+    let mut col = Column::new().spacing(6).width(Length::Fill).push(top);
+    if conflicts > 0 {
+        col = col.push(small(
+            c,
+            format!("{conflicts} conflicted file(s) need attention. Resolve them in the Changes tab before continuing."),
+        ));
+    } else if matches!(op, InProgress::Merge | InProgress::Rebase) {
+        col = col.push(small(c, "No conflicted files are left. Continue to finish the operation."));
+    }
+    container(col)
+        .padding(12)
+        .width(Length::Fill)
+        .style(move |_t| container::Style {
+            background: Some(iced::Background::Color(Color { a: 0.10, ..cc.warning })),
+            border: iced::Border { color: cc.warning, width: 1.0, radius: 7.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+// ---------- Open repository ----------
+
+fn local_repo_view<'a>(app: &'a App) -> El<'a> {
+    let c = &app.colors;
+    let cc = *c;
+    let Some(cur) = app.local.current.as_ref() else {
+        return local_home(app);
+    };
+    let st = app.local.status.ready();
+    let branch_name = st.map(|s| s.branch.clone()).unwrap_or_default();
+    let detached = st.map(|s| s.detached).unwrap_or(false);
+    let has_upstream = st.map(|s| s.upstream.is_some()).unwrap_or(true);
+    let initial = st.map(|s| s.initial).unwrap_or(false);
+    let busy = app.local.busy || app.local.committing || app.local.publish_busy;
+    let gate = |m: LocalMsg| if busy { None } else { Some(lmsg(m)) };
+
+    // Title row.
+    let mut title = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icon_btn(c, "chevron-left", Some(Message::NavBack), ButtonKind::Ghost))
+        .push(icons::icon("repo", 20.0, c.accent))
+        .push(h1(c, cur.name.clone()));
+    if detached {
+        title = title.push(badge(c, "Detached HEAD", BadgeKind::Warning));
+    } else if !branch_name.is_empty() {
+        title = title.push(badge(c, branch_name.clone(), BadgeKind::Accent));
+    }
+    if st.is_some() && !initial && !detached && !has_upstream {
+        title = title.push(badge(c, "Not published", BadgeKind::Warning));
+    }
+    title = title.push(hfill()).push(repo_picker(app));
+
+    // Action row.
+    let mut actions = Row::new().spacing(6).align_y(Alignment::Center);
+    actions = actions.push(btn_icon(c, "download", Some("Fetch"), gate(LocalMsg::Fetch), ButtonKind::Secondary));
+    actions = actions.push(btn_icon(c, "chevron-down", Some("Pull"), gate(LocalMsg::Pull), ButtonKind::Secondary));
+    actions = actions.push(btn_icon(c, "upload", Some("Push"), gate(LocalMsg::Push), ButtonKind::Primary));
+    if !detached && !initial && !branch_name.is_empty() && !has_upstream {
+        actions = actions.push(btn_icon(
+            c,
+            "upload",
+            Some("Publish branch"),
+            gate(LocalMsg::PublishBranch),
+            ButtonKind::Primary,
+        ));
+    }
+    if !detached && has_upstream {
+        actions = actions.push(btn_sm(c, "Force push", gate(LocalMsg::PushForce), ButtonKind::Ghost));
+    }
+    actions = actions.push(icon_btn(c, "refresh", gate(LocalMsg::Refresh), ButtonKind::Ghost));
+    actions = actions.push(btn_sm(c, "Explorer", Some(lmsg(LocalMsg::OpenInExplorer)), ButtonKind::Ghost));
+    actions = actions.push(btn_sm(c, "Editor", Some(lmsg(LocalMsg::OpenInEditor)), ButtonKind::Ghost));
+    actions = actions.push(btn_sm(c, "Terminal", Some(lmsg(LocalMsg::OpenInTerminal)), ButtonKind::Ghost));
+    actions = actions.push(btn_sm(c, "History", Some(lmsg(LocalMsg::OpenHistory)), ButtonKind::Ghost));
+    actions = actions.push(btn_sm(c, "Compare", Some(lmsg(LocalMsg::OpenCompare)), ButtonKind::Ghost));
+    actions = actions.push(btn_sm(c, "GitHub", Some(lmsg(LocalMsg::OpenGitHubRepo)), ButtonKind::Ghost));
+    actions = actions.push(btn_sm(c, "Browser", Some(lmsg(LocalMsg::OpenInBrowser)), ButtonKind::Ghost));
+
+    let path_row = text(cur.path.display().to_string()).size(11.5).color(c.text_muted).font(MONO);
+
+    let header = Column::new()
+        .spacing(8)
+        .width(Length::Fill)
+        .push(title)
+        .push(path_row)
+        .push(actions);
+
+    let tab_items: Vec<(String, bool, Message)> = LocalTab::ALL
+        .iter()
+        .map(|t| (t.label().to_string(), app.local.tab == *t, lmsg(LocalMsg::SetTab(*t))))
+        .collect();
+
+    // Body: banners + tab content.
+    let mut body = Column::new().spacing(12).width(Length::Fill);
+    if let Some(res) = &app.local.op_result {
+        match res {
+            Ok(m) => body = body.push(notice(c, BadgeKind::Success, m)),
+            Err(e) => body = body.push(error_box(c, e, None)),
+        }
+    }
+    if let Some(fs) = &app.local.fetch_summary {
+        if !fs.trim().is_empty() {
+            body = body.push(notice(c, BadgeKind::Info, fs));
+        }
+    }
+    if let Some(op) = st.and_then(|s| s.operation) {
+        body = body.push(op_banner(c, op, st.map(|s| s.conflicted().len()).unwrap_or(0)));
+    }
+    body = body.push(match app.local.tab {
+        LocalTab::Changes => changes_tab(app),
+        LocalTab::Branches => branches_tab(app),
+        LocalTab::Stashes => stashes_tab(app),
+        LocalTab::Remotes => remotes_tab(app),
+        LocalTab::Identity => identity_tab(app),
+    });
+
+    Column::new()
+        .spacing(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .push(container(header).padding([16, 22]).width(Length::Fill))
+        .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
+        .push(container(tabs(c, tab_items)).padding([0, 16]).width(Length::Fill))
+        .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
+        .push(scroll(c, container(body).padding(20).width(Length::Fill)))
+        .into()
+}
+
+// ---------- Diff rendering ----------
+
+fn diff_status_label(fd: &FileDiff) -> &'static str {
+    match fd.status() {
+        crate::git::DiffStatus::Modified => "Modified",
+        crate::git::DiffStatus::Added => "Added",
+        crate::git::DiffStatus::Deleted => "Deleted",
+        crate::git::DiffStatus::Renamed => "Renamed",
+        crate::git::DiffStatus::Binary => "Binary",
+    }
+}
+
+fn diff_status_kind(fd: &FileDiff) -> BadgeKind {
+    match fd.status() {
+        crate::git::DiffStatus::Modified => BadgeKind::Info,
+        crate::git::DiffStatus::Added => BadgeKind::Success,
+        crate::git::DiffStatus::Deleted => BadgeKind::Danger,
+        crate::git::DiffStatus::Renamed => BadgeKind::Purple,
+        crate::git::DiffStatus::Binary => BadgeKind::Neutral,
+    }
+}
+
+fn diff_line_el<'a>(line: &str, fg: Color, bg: Option<Color>) -> El<'a> {
+    let st = match bg {
+        Some(bg) => container::Style {
+            background: Some(iced::Background::Color(bg)),
+            ..container::Style::default()
+        },
+        None => container::Style::default(),
+    };
+    container(text(line.to_string()).size(12).color(fg).font(MONO))
+        .width(Length::Fill)
+        .padding([1, 8])
+        .style(move |_t| st)
+        .into()
+}
+
+fn render_file_diff<'a>(c: &Colors, fd: &FileDiff) -> El<'a> {
+    let cc = *c;
+    let mut head = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("file", 14.0, c.text_secondary))
+        .push(mono(c, fd.display_path().to_string(), 12.5));
+    if let Some(old) = &fd.old_path {
+        if fd.new_path.is_some() && old != fd.display_path() {
+            head = head.push(small(c, format!("from {old}")));
+        }
+    }
+    head = head
+        .push(badge(c, diff_status_label(fd), diff_status_kind(fd)))
+        .push(text(format!("+{}", fd.additions)).size(12).color(c.add_fg).font(MONO))
+        .push(text(format!("-{}", fd.deletions)).size(12).color(c.del_fg).font(MONO));
+
+    let mut col = Column::new()
+        .spacing(0)
+        .width(Length::Fill)
+        .push(container(head).padding([8, 10]).style(move |_t| style::elevated(&cc)));
+
+    if fd.binary {
+        col = col.push(container(small(c, "Binary file — no text diff is shown.")).padding([8, 10]));
+    } else if fd.hunks.is_empty() {
+        col = col.push(container(small(c, "No textual changes in this file (mode or metadata only).")).padding([8, 10]));
+    } else {
+        for h in &fd.hunks {
+            let header = format!("@@ -{},{} +{},{} @@ {}", h.old_start, h.old_count, h.new_start, h.new_count, h.header);
+            col = col.push(diff_line_el(&header, c.hunk_fg, Some(c.hunk_bg)));
+            for l in &h.lines {
+                let (prefix, fg, bg) = match l.kind {
+                    DiffLineKind::Add => ('+', c.add_fg, Some(c.add_bg)),
+                    DiffLineKind::Del => ('-', c.del_fg, Some(c.del_bg)),
+                    DiffLineKind::NoNewline => ('\\', c.text_muted, None),
+                    DiffLineKind::Context => (' ', c.text, None),
+                };
+                let old = l.old_no.map(|n| format!("{n:>4}")).unwrap_or_else(|| "    ".to_string());
+                let new = l.new_no.map(|n| format!("{n:>4}")).unwrap_or_else(|| "    ".to_string());
+                let line = format!("{old} {new}  {prefix}{}", l.content);
+                col = col.push(diff_line_el(&line, fg, bg));
+            }
+        }
+    }
+    container(col)
+        .width(Length::Fill)
+        .style(move |_t| container::Style {
+            border: iced::Border { color: cc.border, width: 1.0, radius: 6.0.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn diff_panel<'a>(app: &'a App) -> Option<El<'a>> {
+    let c = &app.colors;
+    let diff: &LocalDiffView = app.local.diff.as_ref()?;
+    let cc = *c;
+    let source_label = match diff.source {
+        LocalDiffSource::Unstaged => "Working tree diff",
+        LocalDiffSource::Staged => "Staged diff",
+        LocalDiffSource::Commit => "Commit diff",
+        LocalDiffSource::Stash(_) => "Stash diff",
+    };
+    let title = match &diff.path {
+        Some(p) => format!("{source_label} — {p}"),
+        None => format!("{source_label} — all files"),
+    };
+    let head = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("file", 15.0, c.accent))
+        .push(h3(c, title))
+        .push(hfill())
+        .push(icon_btn(c, "x", Some(lmsg(LocalMsg::CloseDiff)), ButtonKind::Ghost));
+    let mut col = Column::new().spacing(10).width(Length::Fill).push(head);
+    let selected = diff.selected;
+    col = col.push(common::state(c, &diff.files, move |files| {
+        if files.is_empty() {
+            return small(c, "No differences to display.");
+        }
+        let mut inner = Column::new().spacing(8).width(Length::Fill);
+        if files.len() > 1 {
+            let mut chips = Row::new().spacing(6).align_y(Alignment::Center);
+            for (i, f) in files.iter().enumerate() {
+                let active = i == selected;
+                let label = format!("{}  +{} -{}", f.display_path(), f.additions, f.deletions);
+                chips = chips.push(
+                    button(text(label).size(12).color(if active { c.text } else { c.text_secondary }).font(SEMI))
+                        .padding([4, 8])
+                        .style(move |t, s| style::pill_button(&cc, active)(t, s))
+                        .on_press(lmsg(LocalMsg::SelectDiffFile(i))),
+                );
+            }
+            inner = inner.push(chips);
+        }
+        let idx = selected.min(files.len() - 1);
+        inner = inner.push(render_file_diff(c, &files[idx]));
+        inner.into()
+    }));
+    Some(card_pad(c, col))
+}
+
+// ---------- Changes tab ----------
+
+fn file_kind(label: &str) -> BadgeKind {
+    match label {
+        "Added" | "Untracked" => BadgeKind::Success,
+        "Deleted" | "Conflicted" => BadgeKind::Danger,
+        "Modified" | "Type changed" => BadgeKind::Info,
+        "Renamed" | "Copied" => BadgeKind::Purple,
+        _ => BadgeKind::Neutral,
+    }
+}
+
+fn change_row<'a>(c: &Colors, f: &ChangedFile, staged: bool) -> El<'a> {
+    let cc = *c;
+    let label = f.status_label();
+    let path_btn = button(text(f.path.clone()).font(MONO).size(12.5).color(c.text))
+        .padding([2, 4])
+        .style(move |t, s| style::button_style(&cc, ButtonKind::Ghost)(t, s))
+        .on_press(lmsg(LocalMsg::SelectFile { path: f.path.clone(), staged }));
+    let mut row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(badge(c, label, file_kind(label)))
+        .push(path_btn);
+    if let Some(orig) = &f.orig_path {
+        if orig != &f.path {
+            row = row.push(small(c, format!("from {orig}")));
+        }
+    }
+    row = row.push(hfill());
+    if staged {
+        row = row.push(btn_sm(c, "Unstage", Some(lmsg(LocalMsg::UnstageFile(f.path.clone()))), ButtonKind::Secondary));
+    } else {
+        row = row.push(btn_sm(c, "Stage", Some(lmsg(LocalMsg::StageFile(f.path.clone()))), ButtonKind::Secondary));
+        row = row.push(btn_sm(c, "Discard", Some(lmsg(LocalMsg::DiscardFile(f.path.clone()))), ButtonKind::Ghost));
+    }
+    container(row)
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(move |_t| style::elevated(&cc))
+        .into()
+}
+
+fn conflict_row<'a>(c: &Colors, f: &ChangedFile) -> El<'a> {
+    let cc = *c;
+    let row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(badge(c, "Conflicted", BadgeKind::Danger))
+        .push(mono(c, f.path.clone(), 12.5))
+        .push(hfill())
+        .push(btn_sm(
+            c,
+            "Use my version",
+            Some(lmsg(LocalMsg::ResolveConflict { path: f.path.clone(), use_theirs: false })),
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(
+            c,
+            "Use incoming version",
+            Some(lmsg(LocalMsg::ResolveConflict { path: f.path.clone(), use_theirs: true })),
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(c, "Mark resolved", Some(lmsg(LocalMsg::MarkResolved(f.path.clone()))), ButtonKind::Primary));
+    container(row)
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(move |_t| style::elevated(&cc))
+        .into()
+}
+
+fn commit_box<'a>(app: &'a App, status: &RepoStatus) -> El<'a> {
+    let c = &app.colors;
+    let staged_count = status.staged().len();
+    let summary = app.local.commit_summary.trim().to_string();
+    let amend = app.local.amend;
+    let can_commit = !app.local.committing && !summary.is_empty() && (staged_count > 0 || (amend && !status.initial));
+    let label = if app.local.committing {
+        "Committing…"
+    } else if amend {
+        "Amend commit"
+    } else {
+        "Commit"
+    };
+
+    let mut hint = format!("{staged_count} staged file(s) will be committed");
+    if amend && !status.initial {
+        hint.push_str(" into the last commit");
+    }
+    if status.initial && staged_count > 0 {
+        hint.push_str(" as the first commit of this repository");
+    }
+
+    let mut col = Column::new().spacing(8).width(Length::Fill).push(h3(c, "Commit"));
+    if amend {
+        col = col.push(notice(c, BadgeKind::Info, "Amend is on: the staged changes are folded into the last commit and the summary below replaces its message."));
+    }
+    col = col
+        .push(input(c, "Summary (required)", &app.local.commit_summary, |v| Message::Local(LocalMsg::CommitSummary(v))))
+        .push(input(c, "Description (optional)", &app.local.commit_description, |v| Message::Local(LocalMsg::CommitDescription(v))));
+    let controls = Row::new()
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .push(check(c, "Amend last commit", amend, |b| Message::Local(LocalMsg::AmendToggle(b))))
+        .push(hfill())
+        .push(small(c, hint))
+        .push(btn_icon(
+            c,
+            "commit",
+            Some(label),
+            if can_commit { Some(lmsg(LocalMsg::Commit)) } else { None },
+            ButtonKind::Primary,
+        ));
+    col = col.push(controls);
+    card_pad(c, col)
+}
+
+fn changes_tab<'a>(app: &'a App) -> El<'a> {
+    let c = &app.colors;
+    let cc = *c;
+    let mut col = Column::new().spacing(12).width(Length::Fill);
+
+    let Load::Ready(status) = &app.local.status else {
+        let el: El<'a> = match &app.local.status {
+            Load::Failed(e) => error_box(c, e, Some(lmsg(LocalMsg::Refresh))),
+            _ => loading(c, "Reading repository status…"),
+        };
+        return col.push(el).into();
+    };
+
+    col = col.push(status_line(c, status));
+
+    if let Some(panel) = diff_panel(app) {
+        col = col.push(panel);
+    }
+
+    let conflicted = status.conflicted();
+    if !conflicted.is_empty() {
+        let mut list = Column::new().spacing(6).width(Length::Fill);
+        for f in &conflicted {
+            list = list.push(conflict_row(c, f));
+        }
+        col = col.push(section(c, &format!("Conflicts ({})", conflicted.len()), None, list.into()));
+    }
+
+    if status.files.is_empty() {
+        col = col.push(empty(
+            c,
+            "check",
+            "No changes in the working tree",
+            "Edit files in your editor or the integrated terminal, then return here to stage and commit. Fetch, pull and push stay available above.",
+        ));
+    }
+
+    let staged: Vec<&ChangedFile> = status.staged();
+    if !staged.is_empty() {
+        let head = Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(h3(c, "Staged changes"))
+            .push(badge(c, staged.len().to_string(), BadgeKind::Success))
+            .push(hfill())
+            .push(btn_sm(c, "View all", Some(lmsg(LocalMsg::SelectAllDiff { staged: true })), ButtonKind::Ghost))
+            .push(btn_sm(c, "Unstage all", Some(lmsg(LocalMsg::UnstageAll)), ButtonKind::Secondary));
+        let mut list = Column::new().spacing(6).width(Length::Fill).push(head);
+        for f in &staged {
+            list = list.push(change_row(c, f, true));
+        }
+        col = col.push(card_pad(c, list));
+    }
+
+    let unstaged: Vec<&ChangedFile> = status.unstaged();
+    if !unstaged.is_empty() {
+        let head = Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(h3(c, "Changes"))
+            .push(badge(c, unstaged.len().to_string(), BadgeKind::Warning))
+            .push(hfill())
+            .push(btn_sm(c, "View all", Some(lmsg(LocalMsg::SelectAllDiff { staged: false })), ButtonKind::Ghost))
+            .push(btn_sm(c, "Discard all", Some(lmsg(LocalMsg::DiscardAll)), ButtonKind::Danger));
+        let mut list = Column::new().spacing(6).width(Length::Fill).push(head);
+        for f in &unstaged {
+            list = list.push(change_row(c, f, false));
+        }
+        col = col.push(card_pad(c, list));
+    }
+
+    // Commit box when there is something to commit or amend; otherwise a short hint.
+    if !status.files.is_empty() || app.local.amend || status.initial {
+        col = col.push(commit_box(app, status));
+    }
+
+    let _ = cc;
+    col.into()
+}
+
+// ---------- Branches tab ----------
+
+fn branch_row<'a>(c: &Colors, b: &BranchInfo) -> El<'a> {
+    let cc = *c;
+    let mut row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon(
+            if b.is_remote { "globe" } else { "branch" },
+            15.0,
+            if b.is_current { c.accent } else { c.text_secondary },
+        ))
+        .push(text(b.name.clone()).size(13).color(c.text).font(if b.is_current { SEMI } else { Font::DEFAULT }));
+    if b.is_current {
+        row = row.push(badge(c, "Current", BadgeKind::Accent));
+    }
+    if b.is_remote {
+        row = row.push(badge(c, "Remote", BadgeKind::Neutral));
+    }
+    row = row.push(mono(c, short(&b.sha), 11.5));
+    if let Some(up) = &b.upstream {
+        row = row.push(small(c, format!("tracking {up}")));
+    }
+    if !b.track.is_empty() {
+        row = row.push(badge(c, b.track.clone(), BadgeKind::Info));
+    }
+    row = row.push(hfill());
+    if !b.is_current && !b.is_remote {
+        row = row.push(btn_sm(c, "Switch", Some(lmsg(LocalMsg::SwitchBranch(b.name.clone()))), ButtonKind::Primary));
+    }
+    if !b.is_current {
+        row = row.push(btn_sm(c, "Merge", Some(lmsg(LocalMsg::MergeBranch(b.name.clone()))), ButtonKind::Secondary));
+    }
+    if !b.is_remote {
+        row = row.push(btn_sm(c, "Rename", Some(lmsg(LocalMsg::RenameBranchDialog(b.name.clone()))), ButtonKind::Ghost));
+        if !b.is_current {
+            row = row.push(btn_sm(
+                c,
+                "Delete",
+                Some(lmsg(LocalMsg::DeleteBranch { name: b.name.clone(), force: false })),
+                ButtonKind::Ghost,
+            ));
+            row = row.push(btn_sm(
+                c,
+                "Force delete",
+                Some(lmsg(LocalMsg::DeleteBranch { name: b.name.clone(), force: true })),
+                ButtonKind::Danger,
+            ));
+        }
+    }
+    container(row)
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(move |_t| style::elevated(&cc))
+        .into()
+}
+
+fn branches_tab<'a>(app: &'a App) -> El<'a> {
+    let c = &app.colors;
+    let mut col = Column::new().spacing(12).width(Length::Fill);
+
+    let merge_value = app.local.merge_source.trim().to_string();
+    let merge_row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(container(input(c, "Branch or remote ref to merge into the current branch (for example feature/login or origin/main)", &app.local.merge_source, |v| Message::Local(LocalMsg::MergeSource(v)))).width(Length::Fill))
+        .push(btn_sm(
+            c,
+            "Merge into current",
+            if merge_value.is_empty() { None } else { Some(lmsg(LocalMsg::MergeBranch(merge_value))) },
+            ButtonKind::Secondary,
+        ));
+
+    let head = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(h3(c, "Branches"))
+        .push(hfill())
+        .push(btn_icon(c, "plus", Some("New branch"), Some(lmsg(LocalMsg::NewBranchDialog)), ButtonKind::Primary));
+
+    let list: El<'a> = common::state(c, &app.local.branches, |branches| {
+        if branches.is_empty() {
+            return small(c, "No branches yet. Create the first commit, then create branches here.");
+        }
+        let mut locals = Column::new().spacing(6).width(Length::Fill);
+        let mut remotes = Column::new().spacing(6).width(Length::Fill);
+        let mut local_count = 0usize;
+        let mut remote_count = 0usize;
+        for b in branches.iter().filter(|b| !b.is_remote) {
+            locals = locals.push(branch_row(c, b));
+            local_count += 1;
+        }
+        for b in branches.iter().filter(|b| b.is_remote) {
+            remotes = remotes.push(branch_row(c, b));
+            remote_count += 1;
+        }
+        let mut inner = Column::new().spacing(12).width(Length::Fill);
+        if local_count > 0 {
+            inner = inner.push(locals);
+        }
+        if remote_count > 0 {
+            inner = inner.push(h3(c, format!("Remote-tracking branches ({remote_count})")));
+            inner = inner.push(small(c, "Remote branches can be merged into the current branch. Switching to one creates a local tracking branch through the integrated terminal or the New branch dialog."));
+            inner = inner.push(remotes);
+        }
+        inner.into()
+    });
+
+    col = col
+        .push(card_pad(c, Column::new().spacing(10).width(Length::Fill).push(head).push(merge_row)))
+        .push(list);
+    col.into()
+}
+
+// ---------- Stashes tab ----------
+
+fn stash_row<'a>(c: &Colors, s: &StashEntry) -> El<'a> {
+    let cc = *c;
+    let row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("layers", 15.0, c.text_secondary))
+        .push(mono(c, s.selector.clone(), 12.0))
+        .push(text(crate::util::first_line(&s.message).to_string()).size(13).color(c.text))
+        .push(mono(c, short(&s.sha), 11.5))
+        .push(small(c, crate::util::relative_time_now(s.time)))
+        .push(hfill())
+        .push(btn_sm(c, "View", Some(lmsg(LocalMsg::StashShow(s.index))), ButtonKind::Secondary))
+        .push(btn_sm(c, "Apply", Some(lmsg(LocalMsg::StashApply(s.index))), ButtonKind::Secondary))
+        .push(btn_sm(c, "Pop", Some(lmsg(LocalMsg::StashPop(s.index))), ButtonKind::Primary))
+        .push(btn_sm(c, "Drop", Some(lmsg(LocalMsg::StashDrop(s.index))), ButtonKind::Ghost));
+    container(row)
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(move |_t| style::elevated(&cc))
+        .into()
+}
+
+fn stashes_tab<'a>(app: &'a App) -> El<'a> {
+    let c = &app.colors;
+    let mut col = Column::new().spacing(12).width(Length::Fill);
+
+    let head = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(h3(c, "Stashes"))
+        .push(hfill())
+        .push(btn_icon(c, "plus", Some("Stash changes"), Some(lmsg(LocalMsg::StashPush)), ButtonKind::Primary));
+
+    let list: El<'a> = common::state(c, &app.local.stashes, |stashes| {
+        if stashes.is_empty() {
+            return small(c, "No stashes. Use Stash changes to set uncommitted work aside, including untracked files.");
+        }
+        let mut inner = Column::new().spacing(6).width(Length::Fill);
+        for s in stashes {
+            inner = inner.push(stash_row(c, s));
+        }
+        inner.into()
+    });
+
+    col = col.push(card_pad(c, Column::new().spacing(10).width(Length::Fill).push(head).push(list)));
+
+    if let Some(panel) = diff_panel(app) {
+        col = col.push(panel);
+    }
+    col.into()
+}
+
+// ---------- Remotes + tags tab ----------
+
+fn remote_row<'a>(c: &Colors, r: &RemoteInfo) -> El<'a> {
+    let cc = *c;
+    let mut info = Column::new().spacing(1).width(Length::Fill)
+        .push(Row::new().spacing(8).align_y(Alignment::Center)
+            .push(text(r.name.clone()).size(13).color(c.text).font(SEMI))
+            .push(mono(c, r.fetch_url.clone(), 12.0)));
+    if r.push_url != r.fetch_url {
+        info = info.push(small(c, format!("push URL: {}", r.push_url)));
+    }
+    let row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("globe", 15.0, c.text_secondary))
+        .push(container(info).width(Length::Fill))
+        .push(btn_sm(
+            c,
+            "Copy URL",
+            Some(Message::Command(CommandId::CopyText(format!("{} URL", r.name), r.fetch_url.clone()))),
+            ButtonKind::Ghost,
+        ))
+        .push(btn_sm(c, "Remove", Some(lmsg(LocalMsg::RemoveRemote(r.name.clone()))), ButtonKind::Ghost));
+    container(row)
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(move |_t| style::elevated(&cc))
+        .into()
+}
+
+fn tag_row<'a>(c: &Colors, t: &TagInfo) -> El<'a> {
+    let cc = *c;
+    let row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(text("#").size(14).color(c.accent).font(MONO))
+        .push(text(t.name.clone()).size(13).color(c.text).font(SEMI))
+        .push(mono(c, short(&t.sha), 11.5))
+        .push(small(c, crate::util::relative_time_now(t.time)))
+        .push(hfill())
+        .push(btn_sm(
+            c,
+            "Copy name",
+            Some(Message::Command(CommandId::CopyText("tag name".into(), t.name.clone()))),
+            ButtonKind::Ghost,
+        ))
+        .push(btn_sm(c, "Delete", Some(lmsg(LocalMsg::DeleteTag(t.name.clone()))), ButtonKind::Ghost));
+    container(row)
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(move |_t| style::elevated(&cc))
+        .into()
+}
+
+fn remotes_tab<'a>(app: &'a App) -> El<'a> {
+    let c = &app.colors;
+    let mut col = Column::new().spacing(12).width(Length::Fill);
+
+    let remotes_head = Row::new().spacing(8).align_y(Alignment::Center).push(h3(c, "Remotes")).push(hfill());
+    let remotes_list: El<'a> = common::state(c, &app.local.remotes, |remotes| {
+        if remotes.is_empty() {
+            return small(
+                c,
+                "This repository has no remotes. Publish the branch, or add a remote from the integrated terminal with: git remote add origin <url>.",
+            );
+        }
+        let mut inner = Column::new().spacing(6).width(Length::Fill);
+        for r in remotes {
+            inner = inner.push(remote_row(c, r));
+        }
+        inner.into()
+    });
+    col = col.push(card_pad(c, Column::new().spacing(10).width(Length::Fill).push(remotes_head).push(remotes_list)));
+
+    let tags_head = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(h3(c, "Tags"))
+        .push(hfill())
+        .push(btn_sm(c, "Push all tags", Some(lmsg(LocalMsg::PushTags)), ButtonKind::Secondary));
+    let tags_list: El<'a> = common::state(c, &app.local.tags, |tags| {
+        if tags.is_empty() {
+            return small(
+                c,
+                "No tags yet. Create one from the integrated terminal (git tag <name> or git tag -a <name> -m \"message\"), then refresh.",
+            );
+        }
+        let mut inner = Column::new().spacing(6).width(Length::Fill);
+        for t in tags {
+            inner = inner.push(tag_row(c, t));
+        }
+        inner.into()
+    });
+    col = col.push(card_pad(c, Column::new().spacing(10).width(Length::Fill).push(tags_head).push(tags_list)));
+
+    col.into()
+}
+
+// ---------- Identity tab ----------
+
+fn identity_tab<'a>(app: &'a App) -> El<'a> {
+    let c = &app.colors;
+    let mut col = Column::new().spacing(12).width(Length::Fill);
+
+    let local_name = app.local.identity_local_name.trim().to_string();
+    let local_email = app.local.identity_local_email.trim().to_string();
+    let can_save_local = !local_name.is_empty() && !local_email.is_empty() && !app.local.busy;
+
+    let mut local_form = Column::new().spacing(8).width(Length::Fill)
+        .push(small(c, "Used as the author of commits you create in this repository. Stored in this repository's .git/config."));
+    if local_name.is_empty() || local_email.is_empty() {
+        local_form = local_form.push(small(c, "No repository identity is set here yet. Commits fall back to your global Git identity until you save one."));
+    }
+    local_form = local_form
+        .push(text("Name").size(11.5).color(c.text_secondary).font(SEMI))
+        .push(input(c, "Your name", &app.local.identity_local_name, |v| Message::Local(LocalMsg::IdentityName(v))))
+        .push(text("Email").size(11.5).color(c.text_secondary).font(SEMI))
+        .push(input(c, "you@example.com", &app.local.identity_local_email, |v| Message::Local(LocalMsg::IdentityEmail(v))))
+        .push(
+            Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(btn_sm(
+                    c,
+                    "Save for this repository",
+                    if can_save_local {
+                        Some(lmsg(LocalMsg::SaveIdentity { global: false, name: local_name.clone(), email: local_email.clone() }))
+                    } else {
+                        None
+                    },
+                    ButtonKind::Primary,
+                ))
+                .push(hfill())
+                .push(btn_sm(c, "Reload", Some(lmsg(LocalMsg::SetTab(LocalTab::Identity))), ButtonKind::Ghost)),
+        );
+    col = col.push(section(c, "Identity for this repository", None, local_form.into()));
+
+    let g_name = app.local.identity_global_name.trim().to_string();
+    let g_email = app.local.identity_global_email.trim().to_string();
+    let global_text = match (g_name.is_empty(), g_email.is_empty()) {
+        (true, true) => "No global Git identity is configured.".to_string(),
+        _ => format!(
+            "{} <{}>",
+            if g_name.is_empty() { "(no name)" } else { g_name.as_str() },
+            if g_email.is_empty() { "(no email)" } else { g_email.as_str() }
+        ),
+    };
+    let global_body = Column::new().spacing(8).width(Length::Fill)
+        .push(small(c, "Inherited by repositories that have no local identity of their own."))
+        .push(mono(c, global_text, 12.5))
+        .push(small(c, "The global identity and the identity used for GitHub commits are edited in Settings."))
+        .push(
+            Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(btn_sm(
+                    c,
+                    "Open Git settings",
+                    Some(Message::Command(CommandId::OpenSettingsSection(SettingsSection::Git))),
+                    ButtonKind::Secondary,
+                ))
+                .push(hfill()),
+        );
+    col = col.push(section(c, "Global Git identity", None, global_body.into()));
+
+    col.into()
+}

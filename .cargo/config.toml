@@ -1,0 +1,6 @@
+# Patchwork is developed on the GNU Rust toolchain for Windows. rust-lld (shipped with
+# every Rust toolchain) links the application with the self-contained MinGW runtime, so
+# no separate linker installation is required. A C compiler (gcc) and `dlltool` must be
+# on PATH for the bundled SQLite build and for import libraries — see docs/BUILD.md.
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld"

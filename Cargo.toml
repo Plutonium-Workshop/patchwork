@@ -1,0 +1,61 @@
+[package]
+name = "patchwork"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "AGPL-3.0-or-later"
+description = "Patchwork — a unified GitHub client and local Git development platform for Windows"
+repository = "https://github.com/Plutonium-Workshop/patchwork"
+readme = "README.md"
+default-run = "patchwork"
+
+[[bin]]
+name = "patchwork"
+path = "src/main.rs"
+
+[dependencies]
+iced = { version = "0.13", features = ["tokio", "image", "markdown", "highlighter", "svg", "advanced"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "stream", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.30", features = ["bundled", "chrono"] }
+chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+urlencoding = "2"
+url = "2"
+keyring = { version = "3", features = ["windows-native"] }
+portable-pty = "0.9"
+vt100 = "0.15"
+rfd = "0.15"
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+tauri-winrt-notification = "0.7"
+futures = "0.3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+winreg = "0.55"
+open = "5"
+uuid = { version = "1", features = ["v4"] }
+arboard = "3"
+crypto_box = "0.9"
+blake2 = "0.10"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Console",
+] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = false
+panic = "unwind"

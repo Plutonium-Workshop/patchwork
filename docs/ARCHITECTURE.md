@@ -1,0 +1,151 @@
+# Patchwork Architecture
+
+Patchwork is a single Rust binary. A library crate (`src/lib.rs`) contains all application code and a thin binary crate (`src/main.rs`) performs Windows start-up and launches the Iced runtime.
+
+## 1. Module map
+
+```
+src/
+├── main.rs              Entry point: AUMID, protocol registration, single-instance check, iced run
+├── lib.rs               Library root (module list)
+├── app.rs               App struct, start-up/restore, navigation, subscriptions, run()
+├── anim.rs              Short eased motion: overlay visibility, closing snapshots, route fade timing
+├── message.rs           Root Message enum (all screens, overlays, window and keyboard events)
+├── state.rs             All per-screen UI state, per-screen *Msg enums, Modal forms, PendingAction
+├── config.rs            Settings struct, ThemeChoice, AccentChoice, PullStrategy, MergeMethod, shortcuts
+├── theme.rs             Colour tokens derived from the brandmark; light/dark palettes; ANSI colours
+├── icons.rs             Inline stroke SVG icon set, cached handles
+├── util.rs              Paths, time/number formatting, fuzzy matching, opening URLs/paths/Explorer
+├── auth/mod.rs          OAuth Device Flow, token validation, Windows Credential Manager, Secret wrapper
+├── db.rs                SQLite (rusqlite bundled): schema, settings, accounts, cache, workspaces, recents, alerts
+├── git.rs               Local Git wrapper over the real `git` CLI: parsing and all local operations
+├── github/
+│   ├── mod.rs           HTTP client, auth headers, ETag cache, rate-limit tracking, pagination, ApiError
+│   ├── types.rs         Serde models for GitHub REST/GraphQL payloads (repos, issues, pulls, runs, …)
+│   ├── rest_repos.rs    Repositories, contents, commits, compare, branches, tags, collaborators, events, users
+│   ├── rest_issues.rs   Issues, comments, labels, milestones, timeline, reactions
+│   ├── rest_pulls.rs    Pull requests, files, commits, reviews, review comments, merge, update branch
+│   ├── rest_actions.rs  Workflows, runs, jobs, logs, cancel, rerun, enable/disable, dispatch
+│   ├── rest_misc.rs     Releases, notifications, search, gists, webhooks, deploy keys, secrets, variables,
+│   │                    organizations, packages, codespaces
+│   ├── graphql.rs       Pinned repos, contribution calendar, Projects v2, review threads + resolve, draft toggle
+│   └── sealed_box.rs    libsodium sealed box (crypto_box + blake2) for Actions secrets
+├── terminal.rs          ConPTY sessions (portable-pty), VT100 parser (vt100), query replies, TerminalManager
+├── syntax.rs            syntect highlighting (fancy-regex) for viewer, diffs and editor preview
+├── windows.rs           Windows API integration: AUMID, toasts, mutex, inbox, protocol, editors, URLs, theme
+├── message.rs           (see above)
+├── update/              Update logic (the Elm "update" half)
+│   ├── mod.rs           Tick scheduler, shortcuts, palette, command dispatch, window events, run_blocking
+│   ├── auth.rs          Sign-in/out, device polling, account switching, scope refresh
+│   ├── github_a.rs      Dashboard, repositories, remote repo, issue overlay, pull overlay
+│   ├── github_b.rs      Global issues/pulls, Actions, notifications, search, social, activity, updater
+│   ├── local.rs         Local Git, History, Compare, Workspace state updates
+│   ├── editor.rs        Terminal sessions UI events, integrated editor
+│   └── misc.rs          Modals, confirmations, pending actions, Settings, updater install
+└── ui/                  View layer (the Elm "view" half)
+    ├── style.rs         Shared widget styles (buttons, inputs, cards, badges, scrollbars, title/status bar)
+    ├── common.rs        Building blocks: page/card/section, text tokens, inputs, textarea, tabs, states,
+    │                    markdown subset renderer, diff viewer, modal frame, avatar
+    ├── shell.rs         Window composition: in-app header, sidebar, status bar, toasts, screen dispatch, overlays
+    ├── markdown.rs      Markdown renderer (inline spans, code blocks, tables, lists, quotes, images as cards)
+    ├── ports.rs         Ports & tunnels screen (listeners, quick commands, cloudflared tunnels)
+    ├── login.rs, dashboard.rs, repos.rs, remote.rs, issues.rs, pulls.rs, actions.rs, notifications.rs,
+    ├── search.rs, social.rs, activity.rs, local.rs, history.rs, compare.rs, workspace.rs, terminal.rs,
+    └── editor.rs, settings.rs, modals.rs, palette.rs
+```
+
+## 2. Runtime and concurrency model
+
+- **Iced 0.13** drives the event loop and rendering (GPU via `iced_wgpu`). The app uses the Elm architecture: `App::update(&mut self, Message) -> Task<Message>` and `shell::view(&App) -> Element<Message>`.
+- **Message-driven state**: every user action, timer tick, terminal output event, window event and keyboard event is a `Message`. Handlers live in `src/update/*.rs`, one module per domain, and return `Task<Message>` for asynchronous follow-up work.
+- **Tokio** (enabled through Iced's `tokio` feature) runs async tasks created with `Task::perform`. Network calls use `reqwest` with `native-tls` (Windows SChannel).
+- **Blocking work** (Git subprocesses, file dialogs, filesystem, PTY spawn, installer launch) runs through `update::run_blocking`, which wraps `tokio::task::spawn_blocking`. UI state is never touched from worker threads; results come back as messages. `update::local::git_task` is the shared helper for "run this closure against a `Git` instance and map the result to a message".
+- **PTY output** is delivered through a global `tokio::sync::broadcast` channel (`terminal::term_events()`); an Iced subscription (`terminal_stream`) forwards `TermEvent::Output` / `Exited` into `Message::TermEvent`.
+- **Tick scheduler**: one 200 ms `Subscription` (`Message::Tick`) drives toast expiry, periodic resizes for terminal sessions, system-theme polling, deep-link inbox polling, token expiry checks, OAuth device-flow polling, notification polling (default 60 s, minimum 30 s), auto-fetch (default 10 min, 0 disables) and workflow-run refresh while a run detail is open.
+- **Animation frames**: a 30 fps `Subscription` (`Message::AnimTick`) is added only while something is moving (`App::subscription` asks `AnimState::active`, plus the ports output reveal and toast enter). It renders the modal/palette open and close transitions (dimmed backdrop fades, panel eases a few pixels), the short route-change fade, the toast rise and the expanded output-panel fade, and prunes finished closing snapshots. When nothing moves the subscription is removed, so the app stays idle.
+
+## 3. State and navigation
+
+- `App` (`src/app.rs`) owns settings, database handle, account list and active token, a `GitHub` client, navigation (`Route`, `route_history`), overlays (`issue_view`, `pull_view`, `Modal`), palette, toasts, and one state struct per screen (`DashboardState`, `ReposState`, `RemoteRepoState`, …).
+- `Route` covers Dashboard, Activity, Notifications, Search, Repositories, RemoteRepo{owner,name}, Issues, Pulls, Actions, Gists, Organizations, Profile{login}, Local, History, Compare, Workspace, Terminal, Editor, Settings. Routes serialise to a string so the last route can be restored on start-up (`restore_route`).
+- Async data is wrapped in `Load<T>` (`Idle | Loading | Ready(T) | Failed(String)`), which every screen renders uniformly (loading row, error block, empty state, or content).
+- Overlays are composed in `ui::shell::view` with Iced's `stack`: base screen → modal → palette → toasts. Issue detail and PR detail are full-window panels dispatched by `issues::overlay` / `pulls::overlay`; the remote file viewer/commit detail is stacked over the repository screen by `remote::overlay`.
+- Every account change calls `reset_account_scoped_state()` so data from one account never leaks into another session.
+
+## 4. GitHub client (`src/github/`)
+
+- **Construction**: `GitHub::new(token_option, cache_db)` builds a `reqwest::Client` with GitHub's required headers (`User-Agent: Patchwork`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, bearer token when signed in). `App::reset_github()` rebuilds it on sign-in, switch or sign-out.
+- **REST helpers**: `get_json`, `get_json_accept`, `get_bytes`, `send_json`, `send_empty`, `post_multipart`, plus raw response handling for job logs and download redirects.
+- **Caching**: GET JSON requests consult the `http_cache` SQLite table; `ETag` is sent as `If-None-Match` and `304 Not Modified` responses are served from cache. Raw bytes and logs bypass the cache.
+- **Rate limits**: response headers `x-ratelimit-remaining`, `x-ratelimit-limit`, `x-ratelimit-reset`, `x-ratelimit-resource` update a process-wide `RateInfo` shown in the status bar. A `401` sets `AUTH_EXPIRED`, which drives the session-expired banner. There is no automatic retry/backoff queue.
+- **Pagination**: `Page<T> { items, next_page }`; `next_page_from_link` parses the `Link` header's `rel="next"` page number. Screens keep page state and append with "Load more". GraphQL calls use the documented `after` cursors where applicable.
+- **Errors**: non-success responses map to `ApiError` with status, message and GitHub's documentation URL; `ApiError::user_message()` turns common statuses (401/403/404/422/429/5xx) and rate-limit hints into actionable text shown in error blocks and toasts.
+- **GraphQL**: `graphql.rs` posts to `POST /graphql` for pinned repositories, the contribution calendar, Projects v2 items, review threads and thread resolution, PR draft toggling (GraphQL mutation) and the GraphQL rate limit. REST data and GraphQL data are merged in `state.rs` types where needed.
+- **Sealed box**: `sealed_box::seal(public_key_b64, plaintext)` implements X25519 + XSalsa20-Poly1305 + BLAKE2b (`crypto_box`, `blake2`) so Actions secrets are encrypted with the repository public key before `PUT .../actions/secrets/{name}`. Plaintext is never logged or stored.
+
+## 5. Local Git (`src/git.rs`)
+
+- `Git::new(root)` stores the repository root; every command runs `git -C <root> <args>` (via `PATCHWORK_GIT` or `git` from `PATH`) with a clean non-interactive environment (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`, `LC_ALL=C`). `Git::config_set` places `-C <root>` before the `config` subcommand.
+- **Parsers** (pure functions, unit-tested): porcelain v2 status (`git status --porcelain=v2 --branch -z --untracked-files=all`) handles renamed, conflicted, untracked and path-with-spaces records; NUL/record-separated `git log` output with parents/refs; unified diff into `FileDiff`/hunks; `git blame --line-porcelain`; ahead/behind counts.
+- **Operations**: status, staging, discard, commit/amend, diff variants, branches (create/switch/rename/delete/publish/merge), conflict detection and resolution, abort/continue for merge/rebase, cherry-pick/revert continue, fetch, pull strategies, push, force-with-lease, tags, stashes, remotes, identity, log/graph, compare, blame, show/file history, safe path joins for writing worktree files.
+- Dangerous operations (discard, delete branch, force push, delete repo, transfer, destructive remote actions) go through `Modal::Confirm` / `PendingAction`, executed by `update::misc::execute_pending`.
+
+## 6. Local database (`src/db.rs`)
+
+SQLite file at `%LOCALAPPDATA%\Patchwork\patchwork.db` (`util::db_path()`), opened with `rusqlite` (bundled SQLite 3.44). The connection is guarded by a `Mutex`; all methods return `Result<_, String>`. On failure the app falls back to an in-memory database and shows a banner. Schema (`PRAGMA user_version = 1`):
+
+| Table | Purpose |
+|---|---|
+| `accounts` | GitHub accounts: login (unique), name, avatar URL, scopes, `token_ref` (Credential Manager target), added_at. **No token stored.** |
+| `settings` | Key/value store; `settings` holds the serialised `Settings` JSON. |
+| `http_cache` | ETag cache: URL, etag, body, fetched_at. |
+| `recent_repos` | Recently visited repositories with metadata and `visited_at`. |
+| `workspaces` | Workspace name, created_at, last_opened_at. |
+| `workspace_repos` | Repositories (path, name) per workspace. |
+| `workspace_settings` | Per-workspace key/value overrides (shell, editor). |
+| `local_repos` | Known local repositories: path, name, last_opened, pinned. |
+| `alerts` | Local alert records: account, title, body, url, created_at, read. |
+
+## 7. Authentication flow
+
+1. `login` screen collects either a PAT or starts the Device Flow (client ID from Settings or entered on the login screen).
+2. Token validation calls `GET /user` and reads `X-OAuth-Scopes`.
+3. `auth::store_token("account-<user id>", token)` writes to Windows Credential Manager (service `Patchwork.GitHub`). `auth::Secret` wraps token strings so `Debug` prints `[redacted]`.
+4. Account metadata goes to the `accounts` table; `settings.active_account` points at the active row.
+5. On start-up the active account's token is loaded from Credential Manager and `App::reset_github()` creates the client. Missing credentials show a banner and require sign-in.
+6. Switching account rebuilds the client, clears account-scoped state and reloads the current route. Sign-out deletes the credential and account row.
+
+## 8. Terminal (`src/terminal.rs`)
+
+- One ConPTY session per terminal tab via `portable-pty` (`openpty`, `spawn_command`) running `pwsh.exe` (if installed), Windows PowerShell, `cmd.exe` or Git Bash, selected by workspace override → Settings → auto-detect.
+- A reader thread parses output with `vt100::Parser` and forwards raw bytes through a broadcast channel. **ConPTY query replies**: ConPTY clients send `ESC[6n` (cursor position), `ESC[5n` (status), `ESC[c` (device attributes) and OSC 10/11 colour queries and wait for answers; `pty_replies` answers them and writes the reply back to the PTY master. Without this the screen stays blank.
+- `TerminalSession` exposes screen snapshots (`with_screen`), writer, resize, kill, and scrollback helpers. `TerminalManager` owns sessions and ids.
+- The UI renders the visible VT100 grid cell-by-cell with ANSI/256/RGB colours and an accent cursor block. Keyboard events are encoded to VT sequences by `encode_key` (characters, Ctrl combos, arrows, function keys, Alt prefixes); focus must be on the terminal (`TerminalMsg::Focus`) and the Terminal route active.
+
+## 9. Editor and syntax highlighting
+
+- `EditorState` tracks open files (`EditorFile` with content as `text_editor::Content`, saved text for dirty detection, optional GitHub target `{owner, repo, branch, path, sha}`) and find/replace state.
+- Saving writes local files with `std::fs::write` in a blocking task, or commits remote files with `PUT /repos/{o}/{r}/contents/{path}` using the known blob SHA.
+- `syntax.rs` uses `syntect` with default syntax sets and themes to produce styled spans for the read-only highlighted preview in the editor, code views and diffs. The editable text area is plain text.
+
+## 10. Updater
+
+- `check_updates_task` reads `settings.update_repo` (`owner/repo`, optional `https://github.com/` prefix stripped) and asks the GitHub Releases API for the latest release, comparing versions (`version_is_newer`). Asset preference: `*setup.exe`, then any `.exe`, then `.msi`.
+- `download_update_task` streams the asset to the app data folder with a size cap (64 MB) and reports the saved path.
+- `InstallUpdate` launches the downloaded file with `/SILENT` and reports the result. This is an external installer, not an in-place patch.
+
+## 11. Windows integration (`src/windows.rs`)
+
+- `set_app_user_model_id()` sets `Patchwork.Patchwork.Desktop` for the process; `register_protocol_handler()` writes `HKCU\Software\Classes\patchwork` (URL protocol, `shell\open\command` = current exe + `"%1"`) and registers the AUMID.
+- `acquire_single_instance()` creates `Local\Patchwork.SingleInstance.Mutex` with `CreateMutexW`; a second instance appends its argument (deep link or `focus`) to `%LOCALAPPDATA%\Patchwork\deeplink.txt` and exits. The running instance polls that inbox every tick.
+- `parse_deep_link` understands `patchwork://repo/{owner}/{repo}`, `patchwork://issue/{owner}/{repo}/{n}`, `patchwork://pr/{owner}/{repo}/{n}` (also `/pull/`), `patchwork://clone?url=<encoded>`, `patchwork://settings`, and the literal `focus`.
+- `notify(title, body)` raises WinRT toasts through `tauri-winrt-notification`; `system_prefers_dark` reads `AppsUseLightTheme`; `open_in_editor` and `util::reveal_in_explorer`/`open_url` shell out to the configured editor, Explorer or the default browser.
+- Project registration is also done by the installer so links work before the first launch.
+
+## 12. Extension points
+
+- **New GitHub calls**: add a typed method in the matching `rest_*.rs` or `graphql.rs`, a message variant in `state.rs`, a handler in `update/github_*.rs`, and render it in the screen module. `Load<T>` keeps async states consistent.
+- **New screens**: add a `Route` variant, a state struct, `Message` mapping, `update_*` handler, `ui/<screen>.rs` with `pub fn view(app) -> El<'_>`, and one arm in `shell::screen`.
+- **New local Git operations**: implement in `git.rs` returning typed data/errors, wrap with `git_task` in `update/local.rs`, add a confirmation via `PendingAction` if destructive.
+- **New theme tokens**: extend `theme::Colors` and its `dark()` / `light()` builders; every style derives from `Colors`.
+- **New palette commands**: add a `CommandId` variant, handle it in `App::handle_command`, and list it in `App::palette_entries`.

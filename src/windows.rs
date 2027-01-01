@@ -1,0 +1,318 @@
+//! Windows integration: theme detection, toast notifications, single-instance handling,
+//! `patchwork://` deep links, external editors and shell helpers.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub const APP_USER_MODEL_ID: &str = "Patchwork.Patchwork.Desktop";
+const MUTEX_NAME: &str = "Local\\Patchwork.SingleInstance.Mutex";
+
+// ---------- System theme ----------
+
+/// Reads the Windows "app mode" setting (`AppsUseLightTheme`). Defaults to dark.
+pub fn system_prefers_dark() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    match hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") {
+        Ok(key) => {
+            let light: u32 = key.get_value("AppsUseLightTheme").unwrap_or(0);
+            light == 0
+        }
+        Err(_) => true,
+    }
+}
+
+// ---------- AppUserModelID ----------
+
+pub fn set_app_user_model_id() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+        let wide: Vec<u16> = APP_USER_MODEL_ID.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let _ = SetCurrentProcessExplicitAppUserModelID(wide.as_ptr());
+        }
+    }
+}
+
+// ---------- Notifications ----------
+
+/// Shows a native Windows toast notification. Failures are returned so the caller can log
+/// them; the caller must never claim a notification was displayed when this returns Err.
+pub fn notify(title: &str, body: &str) -> Result<(), String> {
+    let toast = tauri_winrt_notification::Toast::new(APP_USER_MODEL_ID)
+        .title(title)
+        .text1(body);
+    toast.show().map_err(|e| format!("{e}"))
+}
+
+// ---------- Single instance ----------
+
+/// Held for the lifetime of the process. Dropping releases the single-instance mutex.
+pub struct InstanceGuard {
+    #[cfg(windows)]
+    handle: isize,
+}
+
+#[cfg(windows)]
+unsafe impl Send for InstanceGuard {}
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            unsafe {
+                if self.handle != 0 {
+                    CloseHandle(self.handle as _);
+                }
+            }
+        }
+    }
+}
+
+/// Returns `Some(guard)` when this is the first Patchwork instance, or `None` when another
+/// instance is already running.
+pub fn acquire_single_instance() -> Option<InstanceGuard> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let wide: Vec<u16> = MUTEX_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 1, wide.as_ptr()) };
+        let err = unsafe { GetLastError() };
+        if handle.is_null() {
+            return None;
+        }
+        if err == ERROR_ALREADY_EXISTS {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            unsafe {
+                CloseHandle(handle);
+            }
+            return None;
+        }
+        Some(InstanceGuard { handle: handle as isize })
+    }
+    #[cfg(not(windows))]
+    {
+        Some(InstanceGuard {})
+    }
+}
+
+/// Hands an argument to the running instance through the inbox file and returns true when
+/// the hand-off succeeded.
+pub fn forward_to_running_instance(arg: &str) -> bool {
+    let path = crate::util::deep_link_inbox();
+    let line = if arg.trim().is_empty() { "focus".to_string() } else { arg.trim().to_string() };
+    use std::io::Write;
+    match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(mut f) => writeln!(f, "{line}").is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Reads and clears pending hand-off messages.
+pub fn take_inbox_messages() -> Vec<String> {
+    let path = crate::util::deep_link_inbox();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let _ = std::fs::remove_file(&path);
+            text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+// ---------- Deep links ----------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeepLink {
+    Repo { owner: String, repo: String },
+    Issue { owner: String, repo: String, number: u64 },
+    PullRequest { owner: String, repo: String, number: u64 },
+    Clone { url: String },
+    Settings,
+    Focus,
+}
+
+/// Parses `patchwork://` URLs.
+pub fn parse_deep_link(url: &str) -> Option<DeepLink> {
+    let url = url.trim();
+    if url.eq_ignore_ascii_case("focus") {
+        return Some(DeepLink::Focus);
+    }
+    let rest = url.strip_prefix("patchwork://")?;
+    let (before_query, outer_query) = match rest.split_once('?') {
+        Some((h, q)) => (h, Some(q)),
+        None => (rest, None),
+    };
+    let (host, path, query) = match before_query.split_once('/') {
+        Some((h, p)) => match outer_query {
+            Some(q) => (h, p, q),
+            None => match p.split_once('?') {
+                Some((pp, q)) => (h, pp, q),
+                None => (h, p, ""),
+            },
+        },
+        None => (before_query, "", outer_query.unwrap_or("")),
+    };
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match host.to_ascii_lowercase().as_str() {
+        "repo" if segs.len() >= 2 => Some(DeepLink::Repo { owner: segs[0].to_string(), repo: segs[1].to_string() }),
+        "issue" if segs.len() >= 3 => Some(DeepLink::Issue { owner: segs[0].to_string(), repo: segs[1].to_string(), number: segs[2].parse().ok()? }),
+        "pr" | "pull" if segs.len() >= 3 => Some(DeepLink::PullRequest { owner: segs[0].to_string(), repo: segs[1].to_string(), number: segs[2].parse().ok()? }),
+        "clone" => {
+            let pairs: Vec<(String, String)> = query
+                .split('&')
+                .filter_map(|kv| kv.split_once('='))
+                .map(|(k, v)| (k.to_string(), urlencoding::decode(v).map(|s| s.into_owned()).unwrap_or_else(|_| v.to_string())))
+                .collect();
+            pairs.into_iter().find(|(k, _)| k == "url").map(|(_, v)| DeepLink::Clone { url: v })
+        }
+        "settings" => Some(DeepLink::Settings),
+        _ => None,
+    }
+}
+
+/// Registers the `patchwork://` protocol handler under HKCU for the current executable.
+pub fn register_protocol_handler() -> Result<(), String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
+    use winreg::RegKey;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe.to_string_lossy();
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu
+        .create_subkey(r"Software\Classes\patchwork")
+        .map_err(|e| format!("Could not register patchwork:// protocol: {e}"))?;
+    let _ = key.set_value("", &"URL:Patchwork Protocol");
+    let _ = key.set_value("URL Protocol", &"");
+    let _ = key.set_value("FriendlyTypeName", &"Patchwork Deep Link");
+    let (cmd_key, _) = key
+        .create_subkey(r"shell\open\command")
+        .map_err(|e| format!("Could not register protocol command: {e}"))?;
+    let command = format!("\"{exe}\" \"%1\"");
+    let _ = cmd_key.set_value("", &command);
+    // Also register the AppUserModelID so toasts can be attributed to Patchwork.
+    let _ = hkcu.create_subkey(r"Software\Classes\AppUserModelId\Patchwork.Patchwork.Desktop");
+    let _ = KEY_WRITE;
+    Ok(())
+}
+
+/// Extracts a `patchwork://` URL from process arguments.
+pub fn deep_link_from_args<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
+    args.into_iter().find(|a| a.to_ascii_lowercase().starts_with("patchwork://"))
+}
+
+// ---------- External editors & shells ----------
+
+/// Opens `path` in the configured external editor (or a sensible default).
+pub fn open_in_editor(path: &Path, editor_setting: &str) -> Result<(), String> {
+    let setting = editor_setting.trim();
+    let (program, mut args): (String, Vec<String>) = if setting.is_empty() {
+        let mut chosen: Option<(String, Vec<String>)> = None;
+        for candidate in ["code", "cursor", "subl", "idea"] {
+            if let Some(exe) = crate::util::find_executable(candidate) {
+                chosen = Some((exe.to_string_lossy().into_owned(), Vec::new()));
+                break;
+            }
+        }
+        match chosen {
+            Some(c) => c,
+            None => {
+                // Fall back to the VS Code install location, then Notepad.
+                let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+                let code_exe = PathBuf::from(&local).join(r"Programs\Microsoft VS Code\Code.exe");
+                if code_exe.exists() {
+                    (code_exe.to_string_lossy().into_owned(), Vec::new())
+                } else {
+                    ("notepad.exe".to_string(), Vec::new())
+                }
+            }
+        }
+    } else {
+        let mut parts = setting.split_whitespace();
+        let first = parts.next().unwrap_or("notepad.exe").to_string();
+        let rest: Vec<String> = parts.map(|s| s.to_string()).collect();
+        (first, rest)
+    };
+    let path_str = path.to_string_lossy().into_owned();
+    let program_path = if program.contains('\\') || program.contains('/') {
+        PathBuf::from(&program)
+    } else {
+        crate::util::find_executable(&program).unwrap_or_else(|| PathBuf::from(&program))
+    };
+    let mut replaced = false;
+    for a in args.iter_mut() {
+        if a.contains("{path}") {
+            *a = a.replace("{path}", &path_str);
+            replaced = true;
+        }
+    }
+    if !replaced {
+        args.push(path_str);
+    }
+    let ext = program_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let result = if ext == "cmd" || ext == "bat" {
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.arg("/C").arg(&program_path).args(&args);
+        cmd.spawn()
+    } else {
+        std::process::Command::new(&program_path).args(&args).spawn()
+    };
+    result
+        .map(|_| ())
+        .map_err(|e| format!("Could not start editor '{}': {e}", program_path.display()))
+}
+
+/// Starts an installed web browser to the URL without going through the shell host (used as a fallback).
+pub fn open_url_fallback(url: &str) -> Result<(), String> {
+    crate::util::open_url(url)
+}
+
+/// Returns a short Windows version string for the About panel.
+pub fn windows_version() -> String {
+    let mutex = OnceLock::new();
+    let cached = mutex.get_or_init(|| {
+        let out = std::process::Command::new("cmd.exe")
+            .args(["/C", "ver"])
+            .output();
+        match out {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            Err(_) => String::from("Windows"),
+        }
+    });
+    cached.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_link_parsing() {
+        assert_eq!(parse_deep_link("patchwork://repo/acme/app"), Some(DeepLink::Repo { owner: "acme".into(), repo: "app".into() }));
+        assert_eq!(parse_deep_link("patchwork://issue/acme/app/42"), Some(DeepLink::Issue { owner: "acme".into(), repo: "app".into(), number: 42 }));
+        assert_eq!(parse_deep_link("patchwork://pr/acme/app/7"), Some(DeepLink::PullRequest { owner: "acme".into(), repo: "app".into(), number: 7 }));
+        assert_eq!(parse_deep_link("patchwork://settings"), Some(DeepLink::Settings));
+        assert_eq!(parse_deep_link("focus"), Some(DeepLink::Focus));
+        assert_eq!(
+            parse_deep_link("patchwork://clone?url=https%3A%2F%2Fgithub.com%2Facme%2Fapp.git"),
+            Some(DeepLink::Clone { url: "https://github.com/acme/app.git".into() })
+        );
+        assert_eq!(parse_deep_link("https://github.com/acme/app"), None);
+        assert_eq!(parse_deep_link("patchwork://issue/acme/app/notanumber"), None);
+    }
+
+    #[test]
+    fn deep_link_from_process_args() {
+        let args = vec!["patchwork.exe".to_string(), "PATCHWORK://repo/a/b".to_string()];
+        assert_eq!(deep_link_from_args(args).as_deref(), Some("PATCHWORK://repo/a/b"));
+        assert!(deep_link_from_args(vec!["patchwork.exe".to_string()]).is_none());
+    }
+
+    #[test]
+    fn system_theme_reads_without_panicking() {
+        let _ = system_prefers_dark();
+    }
+}
