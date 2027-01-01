@@ -66,7 +66,8 @@ Packaging assets live in `installer/` and `scripts/`:
 | File | Purpose |
 |---|---|
 | `assets/icon.ico`, `assets/icon-256.png`, `assets/logo-mark.png` | Patch mark icons generated from `assets/brandmark/pwblacklogo.png` by `examples/mkicon.rs` |
-| `scripts/make-icon.ps1` | Runs `cargo run --quiet --example mkicon` to regenerate `assets/logo-mark.png`, `assets/icon-256.png` and `assets/icon.ico` from the brandmark PNG (no external PowerShell modules needed) |
+| `assets/wordmark-light.png`, `assets/wordmark-dark.png` | Transparent 1407×255 horizontal wordmarks cropped from `assets/brandmark/pwblack.png` by `examples/mkicon.rs`; the light art is for dark backgrounds and the dark art is for light backgrounds on the sign-in screen |
+| `scripts/make-icon.ps1` | Runs `cargo run --quiet --example mkicon` to regenerate the logo, icon and wordmark assets from the brandmark PNGs (no external PowerShell modules needed) |
 | `installer/patchwork.iss` | Inno Setup 6 script: installs `patchwork.exe`, Start Menu and optional desktop shortcuts with the AppUserModelID `Patchwork.Patchwork.Desktop`, registers the `patchwork://` protocol under `HKCU`, and uninstalls cleanly |
 | `scripts/package.ps1` | Builds the release binary and, when Inno Setup is installed (`ISCC.exe` on `PATH` or in `%LOCALAPPDATA%\Programs\Inno Setup 6` / `C:\Program Files (x86)\Inno Setup 6`), compiles the installer into `dist\` |
 | `scripts/release.ps1` | One-command release after you commit on `main`: bumps the version, runs tests and `scripts/package.ps1`, commits and tags `Release vX.Y.Z`, pushes `main` and the tag, and publishes a GitHub release with generated notes and the installer asset (see Automated release) |

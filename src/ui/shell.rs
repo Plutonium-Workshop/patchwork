@@ -42,10 +42,16 @@ pub fn view(app: &App) -> El<'_> {
 }
 
 fn main(app: &App) -> El<'_> {
+    // The sign-in screen is a quiet, full-window canvas like the website, with no in-app
+    // header or status bar around it. The native Windows title bar stays for window controls.
+    if !app.signed_in() && !app.login.guest {
+        return container(login::view(app))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     let content = screen(app);
-    let body: El<'_> = if !app.signed_in() && !app.login.guest {
-        login::view(app)
-    } else if app.sidebar_visible {
+    let body: El<'_> = if app.sidebar_visible {
         row(vec![sidebar(app), container(faded_screen(app, content)).width(Length::Fill).height(Length::Fill).into()])
             .width(Length::Fill)
             .height(Length::Fill)

@@ -75,6 +75,7 @@ cargo run --quiet --example mkicon
 ## What was verified manually in this session
 
 - **v0.1.5:** not viewed on screen in this session. The branch manager, stash manager, release assets/generated notes, templates, Git command history, Cloudflare manager, clone progress dialog, recent-repository recovery and commit search compile and their logic is covered by the unit tests above. Live GitHub and Cloudflare API calls for these features were not executed in this session; follow the checklist below on a test account.
+- **v0.1.6:** the sign-in screen was redesigned as a quiet full-window canvas with the Patchwork wordmark, a compact method picker and no in-app header or status bar, matching the website. It compiles and all 131 unit tests pass, but the refreshed screen was **not viewed on screen** in this session; check it in both dark and light themes, with saved accounts, error banners and the OAuth device-code state.
 
 - `cargo build` succeeds and produces `target\debug\patchwork.exe`.
 - The v0.1.4 release script ran on 2027-01-01: all 72 unit tests passed, it built `dist\Patchwork-Setup-0.1.4.exe` (10,815,567 bytes, SHA-256 `b0bb01a51bebf161c8da31319f081b061cbdc560e434d915a49a71fb7e69adce`), pushed commit `093981d` and tag `v0.1.4`, and published https://github.com/Plutonium-Workshop/patchwork/releases/tag/v0.1.4 with the installer asset.

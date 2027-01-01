@@ -241,10 +241,12 @@ impl App {
             return Task::none();
         }
 
-        // 2. Login screen.
-        if !self.signed_in() && !self.login.guest {
-            if name == "enter" && self.login.method == LoginMethod::Token && !self.login.busy {
-                return self.update_login(LoginMsg::SubmitToken);
+        // 2. Login screen. Text inputs handle Enter themselves. Keep only the command
+        // palette shortcut available so appearance can be changed before sign-in; the
+        // palette is an overlay, so its own navigation runs when it is open.
+        if !self.signed_in() && !self.login.guest && !self.palette.open {
+            if (ctrl || alt) && binding_hit(&self.settings, "open_palette", &name, ctrl, shift, alt) {
+                return self.handle_command(CommandId::OpenPalette);
             }
             return Task::none();
         }

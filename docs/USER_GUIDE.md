@@ -4,12 +4,12 @@ This guide explains how to use each screen of Patchwork. Every shortcut and menu
 
 ## 1. First start and sign-in
 
-Patchwork starts with the **Sign in** screen. It has two methods:
+Patchwork starts with the **Sign in** screen: a quiet full-window canvas with the Patchwork wordmark, a compact two-option method picker and no card or side panels, matching the website. It has two methods:
 
 | Method | Steps |
 |---|---|
-| Personal access token (PAT) | Select **Token**, paste a token, press **Connect** (or press Enter in the token field). Patchwork checks it with `GET /user` and reads the granted scopes. Create a token at `https://github.com/settings/tokens` (link on screen). Recommended scopes: `repo read:org gist notifications workflow read:user user:email`. |
-| OAuth Device Flow | Select **OAuth**, enter your own GitHub OAuth App **client ID** (Patchwork ships no client secret), press **Start device flow**. Copy the shown user code, open the verification page, enter the code, then wait for Patchwork to finish sign-in automatically. **Cancel** stops polling. |
+| Personal access token (PAT) | Select **Personal access token**, paste a token, press **Sign in** (or press Enter in the token field). Patchwork checks it with `GET /user` and reads the granted scopes. Create a token at `https://github.com/settings/tokens` (link on screen). Recommended scopes: `repo read:org gist notifications workflow read:user user:email`. |
+| OAuth Device Flow | Select **OAuth device flow**, enter your own GitHub OAuth App **client ID** (Patchwork ships no client secret), press **Continue with GitHub**. Copy the shown user code with **Copy code**, open the verification page with **Open GitHub**, enter the code, then wait for Patchwork to finish sign-in automatically. **Cancel sign-in** stops polling. |
 
 - The token input is masked. The **eye** button shows or hides the text.
 - **Continue as guest** opens the app without a GitHub account. Local Git, the editor and the terminal work; GitHub screens show sign-in hints or errors.
@@ -27,7 +27,8 @@ Patchwork starts with the **Sign in** screen. It has two methods:
 ## 2. Window and navigation
 
 - Patchwork uses the standard Windows title bar and its normal **minimise**, **maximise/restore** and **close** buttons. Drag the native title bar to move the window.
-- Below it, the in-app header shows the Patchwork brand mark, the **back** button (shown when there is history), the global GitHub search box (Enter searches), **Commands**, the **?** help button (opens Settings → Shortcuts), the **notification bell** with unread count and the account chip with your GitHub avatar.
+- The sign-in screen hides the in-app header and status bar for a quiet full-window layout that matches the website. Press `Ctrl+K` there to open the command palette (for example, to change the theme or accent); other shortcuts are paused until you sign in or continue as guest.
+- Below the native title bar, the in-app header shows the Patchwork brand mark, the **back** button (shown when there is history), the global GitHub search box (Enter searches), **Commands**, the **?** help button (opens Settings → Shortcuts), the **notification bell** with unread count and the account chip with your GitHub avatar.
 - Loading indicators, input focus borders and hover states give the interface a more fluid feel. Screen changes and lists keep the same layout, so nothing moves unexpectedly.
 - Opening and closing things uses short, subtle motion: the command palette and dialogs ease down a few pixels while their dimmed backdrop fades in (and reverse while closing), a new screen fades in briefly, toasts rise into place, and an expanded output panel fades in. These transitions run at 30 fps only while they are moving.
 - The sidebar groups **GitHub** screens and **Local** screens. Use the sidebar button at the bottom or `Ctrl+B` to show or hide it. The sidebar width comes from Settings → Layout.
