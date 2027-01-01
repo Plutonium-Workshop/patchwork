@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/brandmark/pwblack.png" alt="Patchwork" width="820">
+</p>
+
 # Patchwork
 
 Patchwork is a native Windows GitHub client and local Git development platform written in Rust. It combines the day-to-day work of GitHub.com (repositories, issues, pull requests, Actions, notifications, releases, gists, search, profiles) with the local Git workflow of GitHub Desktop, and adds workspaces, an integrated terminal, a commit graph, repository comparison, a code editor and a command palette in one unified application.
@@ -23,6 +27,10 @@ The interface is built with [Iced 0.13](https://iced.rs) (native GPU-rendered wi
 - **Windows integration** — native Windows title bar with standard window controls, application and taskbar icon generated from the brandmark, single-instance enforcement with argument hand-off, `patchwork://` deep links, AppUserModelID, WinRT toasts, native file dialogs, Windows Credential Manager, system theme awareness, GitHub Releases–based updater.
 
 ## Design palette
+
+<p align="center">
+  <img src="assets/brandmark/pwblacklogo.png" alt="Patchwork brandmark" width="190">
+</p>
 
 Colours come from the brandmark in `assets/brandmark/` (near-black canvas, soft white wordmark, mint dot). The default theme (`Patchwork Dark` in `src/theme.rs`) uses:
 
