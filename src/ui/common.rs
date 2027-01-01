@@ -15,7 +15,7 @@ use iced::widget::{
     button, checkbox, container, pick_list, scrollable, text_editor, text_input, toggler, Column, Row,
     Space,
 };
-use iced::{Alignment, Color, Element, Font, Length};
+use iced::{Alignment, Color, Element, Font, Length, Padding};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub use crate::icons;
@@ -144,7 +144,7 @@ pub fn card<'a>(c: &Colors, content: impl Into<El<'a>>) -> El<'a> {
 /// Card with inner padding.
 pub fn card_pad<'a>(c: &Colors, content: impl Into<El<'a>>) -> El<'a> {
     let cc = *c;
-    container(content).width(Length::Fill).padding(14).style(move |_t| style::card_pad(&cc)).into()
+    container(content).width(Length::Fill).padding(18).style(move |_t| style::card_pad(&cc)).into()
 }
 
 /// Card with a title row (title left, optional trailing widgets right) and a body.
@@ -156,46 +156,52 @@ pub fn section<'a>(c: &Colors, title: &str, trailing: Option<El<'a>>, body: El<'
     card_pad(c, Column::new().spacing(10).push(head).push(body))
 }
 
-/// Header band shared by `page` and `page_fixed`.
+/// Material 3-style page heading: large headline, supporting line, and trailing actions.
 fn page_head<'a>(c: &Colors, title: &str, subtitle: Option<&str>, actions: Vec<El<'a>>) -> El<'a> {
-    let mut head = Row::new().spacing(8).align_y(Alignment::Center).push(h1(c, title));
+    let mut titles = Column::new().spacing(4).width(Length::Fill).push(h1(c, title));
     if let Some(s) = subtitle {
-        head = head.push(text(s.to_string()).size(12.5).color(c.text_secondary).font(FONT_BOLD).wrapping(Wrapping::Word));
+        titles = titles.push(text(s.to_string()).size(13).color(c.text_secondary).wrapping(Wrapping::Word));
     }
-    head = head.push(hfill());
-    for a in actions {
-        head = head.push(a);
+    let mut head = Row::new().spacing(16).align_y(Alignment::End).push(titles);
+    if !actions.is_empty() {
+        let mut row = Row::new().spacing(8).align_y(Alignment::Center);
+        for a in actions {
+            row = row.push(a);
+        }
+        head = head.push(row);
     }
     let cc = *c;
     Column::new()
         .spacing(0)
-        .push(container(head).padding([18, 22]).width(Length::Fill))
+        .push(container(head).padding(Padding { top: 22.0, bottom: 16.0, left: 24.0, right: 24.0 }).width(Length::Fill))
         .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
         .into()
 }
 
 /// Full page with a header band and scrollable body.
 pub fn page<'a>(c: &Colors, title: &str, subtitle: Option<&str>, actions: Vec<El<'a>>, content: El<'a>) -> El<'a> {
-    Column::new()
+    let cc = *c;
+    let col = Column::new()
         .spacing(0)
         .push(page_head(c, title, subtitle, actions))
-        .push(scroll(c, container(content).padding(22).width(Length::Fill)))
+        .push(scroll(c, container(content).padding(24).width(Length::Fill)))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+    container(col).width(Length::Fill).height(Length::Fill).style(move |_t| style::app_bg(&cc)).into()
 }
 
 /// Full page with a header band and a body that fills the remaining height without an outer
 /// scrollable. Use this when the body manages its own scrolling (for example split panes);
 /// a fill-height child must never sit inside `page`'s scrollable.
 pub fn page_fixed<'a>(c: &Colors, title: &str, subtitle: Option<&str>, actions: Vec<El<'a>>, content: El<'a>) -> El<'a> {
-    Column::new()
+    let cc = *c;
+    let col = Column::new()
         .spacing(0)
         .push(page_head(c, title, subtitle, actions))
-        .push(container(content).padding(22).width(Length::Fill).height(Length::Fill))
+        .push(container(content).padding(24).width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+    container(col).width(Length::Fill).height(Length::Fill).style(move |_t| style::app_bg(&cc)).into()
 }
 
 // ---------- Text helpers ----------
@@ -207,32 +213,32 @@ pub fn text<'a>(content: impl iced::widget::text::IntoFragment<'a>) -> iced::wid
 }
 
 pub fn h1<'a>(c: &Colors, s: impl Into<String>) -> El<'a> {
-    text(s.into()).size(22).color(c.text).font(FONT_BOLD).into()
+    text(s.into()).size(27).color(c.text).font(FONT_BOLD).into()
 }
 
 pub fn h2<'a>(c: &Colors, s: impl Into<String>) -> El<'a> {
-    text(s.into()).size(17).color(c.text).font(FONT_SEMIBOLD).into()
+    text(s.into()).size(18).color(c.text).font(FONT_SEMIBOLD).into()
 }
 
 pub fn h3<'a>(c: &Colors, s: impl Into<String>) -> El<'a> {
-    text(s.into()).size(14).color(c.text).font(FONT_SEMIBOLD).into()
+    text(s.into()).size(14.5).color(c.text).font(FONT_SEMIBOLD).into()
 }
 
 pub fn body<'a>(c: &Colors, s: impl Into<String>) -> El<'a> {
-    text(s.into()).size(13).color(c.text).into()
+    text(s.into()).size(13.5).color(c.text).into()
 }
 
 /// Multi-line paragraph that wraps at word boundaries.
 pub fn para<'a>(c: &Colors, s: impl Into<String>) -> El<'a> {
-    text(s.into()).size(13).color(c.text).wrapping(Wrapping::Word).into()
+    text(s.into()).size(13.5).color(c.text).wrapping(Wrapping::Word).into()
 }
 
 pub fn muted<'a>(c: &Colors, s: impl Into<String>) -> El<'a> {
-    text(s.into()).size(12.5).color(c.text_secondary).wrapping(Wrapping::Word).into()
+    text(s.into()).size(13).color(c.text_secondary).wrapping(Wrapping::Word).into()
 }
 
 pub fn small<'a>(c: &Colors, s: impl Into<String>) -> El<'a> {
-    text(s.into()).size(11.5).color(c.text_muted).wrapping(Wrapping::Word).into()
+    text(s.into()).size(12).color(c.text_muted).wrapping(Wrapping::Word).into()
 }
 
 pub fn mono<'a>(c: &Colors, s: impl Into<String>, size: f32) -> El<'a> {
@@ -270,10 +276,10 @@ pub fn label_chip<'a>(c: &Colors, name: &str, color: &str) -> El<'a> {
     let bg = Color { a: 0.22, ..base };
     let fg = if c.is_dark { Color { a: 1.0, r: (base.r + 0.35).min(1.0), g: (base.g + 0.35).min(1.0), b: (base.b + 0.35).min(1.0) } } else { base };
     container(text(name.to_string()).size(11).color(fg).font(FONT_SEMIBOLD))
-        .padding([2, 7])
+        .padding([3, 8])
         .style(move |_t| container::Style {
             background: Some(iced::Background::Color(bg)),
-            border: iced::Border { color: base, width: 1.0, radius: 10.0.into() },
+            border: iced::Border { color: Color { a: 0.45, ..base }, width: 1.0, radius: 8.0.into() },
             ..container::Style::default()
         })
         .into()
@@ -284,18 +290,43 @@ pub fn label_chip<'a>(c: &Colors, name: &str, color: &str) -> El<'a> {
 fn fg_for_kind(c: &Colors, kind: ButtonKind) -> Color {
     match kind {
         ButtonKind::Primary => c.text_on_accent,
-        ButtonKind::Danger => Color::WHITE,
+        ButtonKind::Secondary => c.accent,
+        ButtonKind::Outlined => c.text,
+        ButtonKind::Danger => c.danger,
+        ButtonKind::Success => c.success,
         ButtonKind::Link => c.accent,
+        ButtonKind::Subtle => c.text_secondary,
         _ => c.text,
+    }
+}
+
+/// Foreground for a button: disabled buttons use readable secondary text because the
+/// color is set on the child label itself (Material styles alone cannot override it).
+fn button_fg(c: &Colors, kind: ButtonKind, msg: &Option<Message>) -> Color {
+    if msg.is_none() && kind != ButtonKind::Link {
+        c.text_secondary
+    } else {
+        fg_for_kind(c, kind)
     }
 }
 
 /// Standard push button. `msg = None` renders a disabled button.
 pub fn btn<'a>(c: &Colors, label: &str, msg: Option<Message>, kind: ButtonKind) -> El<'a> {
     let cc = *c;
-    let fg = fg_for_kind(c, kind);
+    let fg = button_fg(c, kind, &msg);
     button(text(label.to_string()).size(13).color(fg).font(FONT_SEMIBOLD))
-        .padding([6, 12])
+        .padding([9, 16])
+        .style(move |_t, s| style::button_style(&cc, kind)(_t, s))
+        .on_press_maybe(msg)
+        .into()
+}
+
+/// Large landing/hero button with the same shared Material button styles.
+pub fn btn_lg<'a>(c: &Colors, label: &str, msg: Option<Message>, kind: ButtonKind) -> El<'a> {
+    let cc = *c;
+    let fg = button_fg(c, kind, &msg);
+    button(text(label.to_string()).size(14).color(fg).font(FONT_SEMIBOLD))
+        .padding([12, 18])
         .style(move |_t, s| style::button_style(&cc, kind)(_t, s))
         .on_press_maybe(msg)
         .into()
@@ -304,9 +335,9 @@ pub fn btn<'a>(c: &Colors, label: &str, msg: Option<Message>, kind: ButtonKind) 
 /// Small push button.
 pub fn btn_sm<'a>(c: &Colors, label: &str, msg: Option<Message>, kind: ButtonKind) -> El<'a> {
     let cc = *c;
-    let fg = fg_for_kind(c, kind);
+    let fg = button_fg(c, kind, &msg);
     button(text(label.to_string()).size(12).color(fg).font(FONT_SEMIBOLD))
-        .padding([4, 9])
+        .padding([4, 10])
         .style(move |_t, s| style::button_style(&cc, kind)(_t, s))
         .on_press_maybe(msg)
         .into()
@@ -315,25 +346,25 @@ pub fn btn_sm<'a>(c: &Colors, label: &str, msg: Option<Message>, kind: ButtonKin
 /// Button with a leading stroke icon and optional label.
 pub fn btn_icon<'a>(c: &Colors, icon_name: &str, label: Option<&str>, msg: Option<Message>, kind: ButtonKind) -> El<'a> {
     let cc = *c;
-    let fg = fg_for_kind(c, kind);
-    let mut row = Row::new().spacing(6).align_y(Alignment::Center);
-    row = row.push(icons::icon(icon_name, 14.0, fg));
+    let fg = button_fg(c, kind, &msg);
+    let mut row = Row::new().spacing(7).align_y(Alignment::Center);
+    row = row.push(icons::icon(icon_name, 15.0, fg));
     if let Some(l) = label {
         row = row.push(text(l.to_string()).size(13).color(fg).font(FONT_SEMIBOLD));
     }
     button(row)
-        .padding([6, 11])
+        .padding([8, 14])
         .style(move |_t, s| style::button_style(&cc, kind)(_t, s))
         .on_press_maybe(msg)
         .into()
 }
 
-/// Square icon-only button.
+/// Round icon-only button.
 pub fn icon_btn<'a>(c: &Colors, icon_name: &str, msg: Option<Message>, kind: ButtonKind) -> El<'a> {
     let cc = *c;
-    let fg = fg_for_kind(c, kind);
-    button(icons::icon(icon_name, 15.0, fg))
-        .padding(6)
+    let fg = button_fg(c, kind, &msg);
+    button(icons::icon(icon_name, 16.0, fg))
+        .padding(8)
         .style(move |_t, s| style::button_style(&cc, kind)(_t, s))
         .on_press_maybe(msg)
         .into()
@@ -363,7 +394,7 @@ pub fn badge<'a>(c: &Colors, label: impl Into<String>, kind: BadgeKind) -> El<'a
     let cc = *c;
     let fg = badge_fg(c, kind);
     container(text(label.into()).size(11).color(fg).font(FONT_SEMIBOLD))
-        .padding([2, 7])
+        .padding([3, 8])
         .style(move |_t| style::badge(&cc, kind))
         .into()
 }
@@ -372,7 +403,7 @@ pub fn badge<'a>(c: &Colors, label: impl Into<String>, kind: BadgeKind) -> El<'a
 pub fn badge_solid<'a>(c: &Colors, label: impl Into<String>, kind: BadgeKind) -> El<'a> {
     let cc = *c;
     container(text(label.into()).size(11).color(c.text_on_accent).font(FONT_SEMIBOLD))
-        .padding([2, 7])
+        .padding([3, 8])
         .style(move |_t| style::badge_solid(&cc, kind))
         .into()
 }
@@ -414,8 +445,8 @@ pub fn input<'a>(c: &Colors, placeholder: &str, value: &str, on_input: impl Fn(S
     let cc = *c;
     text_input(placeholder, value)
         .on_input(on_input)
-        .padding(8)
-        .size(13)
+        .padding([10, 12])
+        .size(13.5)
         .style(style::text_input_focus(&cc))
         .into()
 }
@@ -426,8 +457,8 @@ pub fn input_secret<'a>(c: &Colors, placeholder: &str, value: &str, on_input: im
     text_input(placeholder, value)
         .secure(true)
         .on_input(on_input)
-        .padding(8)
-        .size(13)
+        .padding([10, 12])
+        .size(13.5)
         .style(style::text_input_focus(&cc))
         .into()
 }
@@ -444,9 +475,27 @@ pub fn input_submit<'a>(
     text_input(placeholder, value)
         .on_input(on_input)
         .on_submit_maybe(on_submit)
-        .padding(8)
-        .size(13)
+        .padding([10, 12])
+        .size(13.5)
         .style(style::text_input_focus(&cc))
+        .into()
+}
+
+/// Pill-shaped search bar for the top app bar.
+pub fn search_bar<'a>(
+    c: &Colors,
+    placeholder: &str,
+    value: &str,
+    on_input: impl Fn(String) -> Message + 'a,
+    on_submit: Option<Message>,
+) -> El<'a> {
+    let cc = *c;
+    text_input(placeholder, value)
+        .on_input(on_input)
+        .on_submit_maybe(on_submit)
+        .padding([9, 16])
+        .size(13.5)
+        .style(style::search_input(&cc))
         .into()
 }
 
@@ -462,8 +511,8 @@ pub fn textarea<'a>(
     text_editor(content)
         .placeholder(placeholder)
         .on_action(on_action)
-        .padding(10)
-        .size(13)
+        .padding(12)
+        .size(13.5)
         .height(Length::Fixed(height))
         .style(move |_t, _s| style::editor(&cc))
         .into()
@@ -512,8 +561,8 @@ where
     let cc = *c;
     pick_list(options, selected, on_selected)
         .placeholder(placeholder)
-        .padding(7)
-        .text_size(13)
+        .padding([9, 10])
+        .text_size(13.5)
         .style(move |_t, _s| style::pick_list_style(&cc))
         .into()
 }
@@ -538,15 +587,27 @@ pub fn loading<'a>(c: &Colors, label: &str) -> El<'a> {
 
 /// Empty state block with icon, title and explanation.
 pub fn empty<'a>(c: &Colors, icon_name: &str, title: &str, detail: &str) -> El<'a> {
+    let cc = *c;
+    let badge = container(icons::icon(icon_name, 28.0, c.text_secondary))
+        .width(56)
+        .height(56)
+        .center_x(56)
+        .center_y(56)
+        .style(move |_t| container::Style {
+            background: Some(iced::Background::Color(cc.accent_soft)),
+            border: iced::Border { radius: 28.0.into(), ..iced::Border::default() },
+            ..container::Style::default()
+        });
     container(
         Column::new()
             .spacing(8)
             .align_x(Alignment::Center)
-            .push(icons::icon(icon_name, 30.0, c.text_muted))
-            .push(text(title.to_string()).size(15).color(c.text).font(FONT_SEMIBOLD))
-            .push(text(detail.to_string()).size(12.5).color(c.text_secondary).wrapping(Wrapping::Word)),
+            .push(badge)
+            .push(Space::new(Length::Shrink, Length::Fixed(4.0)))
+            .push(text(title.to_string()).size(16).color(c.text).font(FONT_SEMIBOLD))
+            .push(text(detail.to_string()).size(13).color(c.text_secondary).wrapping(Wrapping::Word)),
     )
-    .padding(28)
+    .padding(32)
     .width(Length::Fill)
     .align_x(Alignment::Center)
     .into()
@@ -568,11 +629,11 @@ pub fn error_box<'a>(c: &Colors, message: &str, retry: Option<Message>) -> El<'a
         col = col.push(btn_sm(c, "Retry", Some(r), ButtonKind::Secondary));
     }
     container(col)
-        .padding(12)
+        .padding(14)
         .width(Length::Fill)
         .style(move |_t| container::Style {
             background: Some(iced::Background::Color(Color { a: 0.12, ..cc.danger })),
-            border: iced::Border { color: Color { a: 0.5, ..cc.danger }, width: 1.0, radius: 7.0.into() },
+            border: iced::Border { color: Color { a: 0.4, ..cc.danger }, width: 1.0, radius: 12.0.into() },
             ..container::Style::default()
         })
         .into()
@@ -595,12 +656,12 @@ where
 
 /// Row of tab buttons `(label, active, message)`.
 pub fn tabs<'a>(c: &Colors, items: Vec<(String, bool, Message)>) -> El<'a> {
-    let mut row = Row::new().spacing(2).align_y(Alignment::Center);
+    let mut row = Row::new().spacing(4).align_y(Alignment::Center);
     for (label, active, msg) in items {
         let cc = *c;
         row = row.push(
-            button(text(label).size(13).color(if active { c.text } else { c.text_secondary }).font(FONT_SEMIBOLD))
-                .padding([8, 12])
+            button(text(label).size(13).color(if active { c.accent } else { c.text_secondary }).font(FONT_SEMIBOLD))
+                .padding([8, 14])
                 .style(move |_t, s| style::tab_style(&cc, active)(_t, s))
                 .on_press(msg),
         );
@@ -613,9 +674,9 @@ pub fn tabs<'a>(c: &Colors, items: Vec<(String, bool, Message)>) -> El<'a> {
 /// Small label above a value, for detail panes.
 pub fn kv<'a>(c: &Colors, key: &str, value: impl Into<String>) -> El<'a> {
     Column::new()
-        .spacing(2)
+        .spacing(3)
         .push(text(key.to_string()).size(11).color(c.text_muted).font(FONT_SEMIBOLD))
-        .push(text(value.into()).size(13).color(c.text).wrapping(Wrapping::Word))
+        .push(text(value.into()).size(13.5).color(c.text).wrapping(Wrapping::Word))
         .into()
 }
 
@@ -665,14 +726,13 @@ pub fn modal<'a>(c: &Colors, title: &str, width: f32, body: El<'a>) -> El<'a> {
     let head = Row::new().spacing(8).align_y(Alignment::Center).push(h2(c, title)).push(hfill()).push(close);
     let dialog = container(
         Column::new()
-            .spacing(12)
+            .spacing(16)
             .push(head)
-            .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
             .push(body),
     )
     .width(Length::Fixed(width))
-    .padding(18)
-    .style(move |_t| style::card_pad(&cc));
+    .padding(24)
+    .style(move |_t| style::dialog(&cc));
     // The panel settles down a few pixels while the dimmed backdrop fades in (and does the
     // reverse while closing), which keeps the motion subtle but noticeable.
     container(dialog)

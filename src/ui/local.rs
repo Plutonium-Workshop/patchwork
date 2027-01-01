@@ -292,9 +292,9 @@ fn local_repo_view<'a>(app: &'a App) -> El<'a> {
     }
     title = title.push(hfill()).push(repo_picker(app));
 
-    // Action row.
+    // Primary Git actions (sync row) and repository tools/open actions (second row), so the
+    // larger pill buttons never overflow the header at the minimum window width.
     let mut actions = Row::new().spacing(6).align_y(Alignment::Center);
-    actions = actions.push(btn_icon(c, "folder", Some("All repositories"), Some(lmsg(LocalMsg::ShowHome)), ButtonKind::Ghost));
     actions = actions.push(btn_icon(c, "download", Some("Fetch"), gate(LocalMsg::Fetch), ButtonKind::Secondary));
     actions = actions.push(btn_icon(c, "chevron-down", Some("Pull"), gate(LocalMsg::Pull), ButtonKind::Secondary));
     actions = actions.push(btn_icon(c, "upload", Some("Push"), gate(LocalMsg::Push), ButtonKind::Primary));
@@ -311,13 +311,16 @@ fn local_repo_view<'a>(app: &'a App) -> El<'a> {
         actions = actions.push(btn_sm(c, "Force push", gate(LocalMsg::PushForce), ButtonKind::Ghost));
     }
     actions = actions.push(icon_btn(c, "refresh", gate(LocalMsg::Refresh), ButtonKind::Ghost));
-    actions = actions.push(btn_sm(c, "Explorer", Some(lmsg(LocalMsg::OpenInExplorer)), ButtonKind::Ghost));
-    actions = actions.push(btn_sm(c, "Editor", Some(lmsg(LocalMsg::OpenInEditor)), ButtonKind::Ghost));
-    actions = actions.push(btn_sm(c, "Terminal", Some(lmsg(LocalMsg::OpenInTerminal)), ButtonKind::Ghost));
-    actions = actions.push(btn_sm(c, "History", Some(lmsg(LocalMsg::OpenHistory)), ButtonKind::Ghost));
-    actions = actions.push(btn_sm(c, "Compare", Some(lmsg(LocalMsg::OpenCompare)), ButtonKind::Ghost));
-    actions = actions.push(btn_sm(c, "GitHub", Some(lmsg(LocalMsg::OpenGitHubRepo)), ButtonKind::Ghost));
-    actions = actions.push(btn_sm(c, "Browser", Some(lmsg(LocalMsg::OpenInBrowser)), ButtonKind::Ghost));
+
+    let mut open_actions = Row::new().spacing(4).align_y(Alignment::Center);
+    open_actions = open_actions.push(btn_sm(c, "All repositories", Some(lmsg(LocalMsg::ShowHome)), ButtonKind::Secondary));
+    open_actions = open_actions.push(btn_sm(c, "Explorer", Some(lmsg(LocalMsg::OpenInExplorer)), ButtonKind::Ghost));
+    open_actions = open_actions.push(btn_sm(c, "Editor", Some(lmsg(LocalMsg::OpenInEditor)), ButtonKind::Ghost));
+    open_actions = open_actions.push(btn_sm(c, "Terminal", Some(lmsg(LocalMsg::OpenInTerminal)), ButtonKind::Ghost));
+    open_actions = open_actions.push(btn_sm(c, "History", Some(lmsg(LocalMsg::OpenHistory)), ButtonKind::Ghost));
+    open_actions = open_actions.push(btn_sm(c, "Compare", Some(lmsg(LocalMsg::OpenCompare)), ButtonKind::Ghost));
+    open_actions = open_actions.push(btn_sm(c, "GitHub", Some(lmsg(LocalMsg::OpenGitHubRepo)), ButtonKind::Ghost));
+    open_actions = open_actions.push(btn_sm(c, "Browser", Some(lmsg(LocalMsg::OpenInBrowser)), ButtonKind::Ghost));
 
     let path_row = text(cur.path.display().to_string()).size(11.5).color(c.text_muted).font(MONO);
 
@@ -326,7 +329,8 @@ fn local_repo_view<'a>(app: &'a App) -> El<'a> {
         .width(Length::Fill)
         .push(title)
         .push(path_row)
-        .push(actions);
+        .push(actions)
+        .push(open_actions);
 
     let tab_items: Vec<(String, bool, Message)> = LocalTab::ALL
         .iter()
@@ -361,11 +365,11 @@ fn local_repo_view<'a>(app: &'a App) -> El<'a> {
         .spacing(0)
         .width(Length::Fill)
         .height(Length::Fill)
-        .push(container(header).padding([16, 22]).width(Length::Fill))
+        .push(container(header).padding(iced::Padding { top: 20.0, right: 24.0, bottom: 14.0, left: 24.0 }).width(Length::Fill))
         .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
-        .push(container(tabs(c, tab_items)).padding([0, 16]).width(Length::Fill))
+        .push(container(tabs(c, tab_items)).padding(iced::Padding { top: 10.0, right: 24.0, bottom: 8.0, left: 24.0 }).width(Length::Fill))
         .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
-        .push(scroll(c, container(body).padding(20).width(Length::Fill)))
+        .push(scroll(c, container(body).padding(24).width(Length::Fill)))
         .into()
 }
 
@@ -453,7 +457,7 @@ fn render_file_diff<'a>(c: &Colors, fd: &FileDiff) -> El<'a> {
     container(col)
         .width(Length::Fill)
         .style(move |_t| container::Style {
-            border: iced::Border { color: cc.border, width: 1.0, radius: 6.0.into() },
+            border: iced::Border { color: cc.border, width: 1.0, radius: 12.0.into() },
             ..container::Style::default()
         })
         .into()

@@ -483,7 +483,7 @@ fn view_run_detail<'a>(c: &Colors, d: &RunDetailState) -> El<'a> {
                 let cc = *c;
                 rows = rows.push(container(steps).padding([8, 10]).style(move |_t| iced::widget::container::Style {
                     background: Some(iced::Background::Color(cc.input_bg)),
-                    border: iced::Border { color: cc.border, width: 1.0, radius: 6.0.into() },
+                    border: iced::Border { color: cc.border, width: 1.0, radius: 12.0.into() },
                     ..Default::default()
                 }));
             }
@@ -519,7 +519,7 @@ fn view_run_detail<'a>(c: &Colors, d: &RunDetailState) -> El<'a> {
                 .padding(10)
                 .style(move |_t| iced::widget::container::Style {
                     background: Some(iced::Background::Color(cc.input_bg)),
-                    border: iced::Border { color: cc.border, width: 1.0, radius: 6.0.into() },
+                    border: iced::Border { color: cc.border, width: 1.0, radius: 12.0.into() },
                     ..Default::default()
                 });
             scrollable(block)

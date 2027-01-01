@@ -31,25 +31,32 @@ pub fn view(app: &App) -> El<'_> {
     };
 
     let can_save = active.map(|f| f.is_dirty() && !f.loading && !app.editor.saving).unwrap_or(false);
-    let mut head = Row::new().spacing(8).align_y(Alignment::Center).push(common::h1(c, "Editor"));
-    head = head.push(text(subtitle).size(12.5).color(c.text_secondary).width(Length::Fill));
-    head = head.push(common::small(c, format!("{} open", app.editor.files.len())));
-    head = head.push(common::btn_icon(c, "plus", Some("Open file"), Some(Message::Editor(EditorMsg::OpenDialog)), ButtonKind::Primary));
-    head = head.push(common::btn_icon(
+    // Material 3 page heading: title and supporting line, then one action row that fits
+    // beside the widest sidebar.
+    let title_row = Row::new()
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .push(common::h1(c, "Editor"))
+        .push(text(subtitle).size(13).color(c.text_secondary).width(Length::Fill))
+        .push(common::small(c, format!("{} open", app.editor.files.len())));
+    let mut actions = Row::new().spacing(8).align_y(Alignment::Center);
+    actions = actions.push(common::btn_icon(c, "plus", Some("Open file"), Some(Message::Editor(EditorMsg::OpenDialog)), ButtonKind::Primary));
+    actions = actions.push(common::btn_icon(
         c,
         "save",
         Some("Save"),
         if can_save { Some(Message::Editor(EditorMsg::SaveActive)) } else { None },
         ButtonKind::Secondary,
     ));
-    head = head.push(common::btn_icon(
+    actions = actions.push(common::btn_icon(
         c,
         "search",
         Some("Find"),
         Some(Message::Editor(EditorMsg::ToggleFind)),
         if app.editor.find_open { ButtonKind::Subtle } else { ButtonKind::Ghost },
     ));
-    head = head.push(common::btn_icon(
+    actions = actions.push(common::btn_icon(
         c,
         "refresh",
         Some("Reload"),
@@ -57,14 +64,15 @@ pub fn view(app: &App) -> El<'_> {
         ButtonKind::Ghost,
     ));
     if app.local.current.is_some() {
-        head = head.push(common::btn_icon(
+        actions = actions.push(common::btn_icon(
             c,
             "external",
-            Some("Open repo in external editor"),
+            Some("External editor"),
             Some(Message::Local(LocalMsg::OpenInEditor)),
             ButtonKind::Ghost,
         ));
     }
+    let head = Column::new().spacing(10).width(Length::Fill).push(title_row).push(actions);
 
     let body = Row::new()
         .spacing(16)
@@ -75,9 +83,9 @@ pub fn view(app: &App) -> El<'_> {
 
     Column::new()
         .spacing(0)
-        .push(container(head).padding([18, 22]).width(Length::Fill))
+        .push(container(head).padding(iced::Padding { top: 20.0, right: 24.0, bottom: 14.0, left: 24.0 }).width(Length::Fill))
         .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
-        .push(container(body).padding(16).width(Length::Fill).height(Length::Fill))
+        .push(container(body).padding(20).width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

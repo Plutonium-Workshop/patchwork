@@ -147,10 +147,10 @@ fn method_switch<'a>(c: &Colors, method: LoginMethod) -> El<'a> {
             .push(method_segment(c, "OAuth device flow", !token, Message::Login(LoginMsg::SetMethod(LoginMethod::OAuth)))),
     )
     .width(Length::Fill)
-    .padding(3)
+    .padding(4)
     .style(move |_t| container::Style {
-        background: Some(Background::Color(cc.surface)),
-        border: Border { color: cc.border, width: 1.0, radius: 12.0.into() },
+        background: Some(Background::Color(cc.input_bg)),
+        border: Border { color: cc.border, width: 1.0, radius: 20.0.into() },
         ..container::Style::default()
     })
     .into()
@@ -168,7 +168,7 @@ fn method_segment<'a>(c: &Colors, label: &str, active: bool, msg: Message) -> El
     .style(move |_t, status| {
         let hovered = matches!(status, button::Status::Hovered);
         let bg = if active {
-            Some(if hovered { Color { a: 0.22, ..cc.accent } } else { cc.accent_soft })
+            Some(if hovered { Color { a: 0.24, ..cc.accent } } else { cc.accent_soft })
         } else if hovered {
             Some(cc.hover)
         } else {
@@ -177,7 +177,7 @@ fn method_segment<'a>(c: &Colors, label: &str, active: bool, msg: Message) -> El
         button::Style {
             background: bg.map(Background::Color),
             text_color: if active { cc.accent } else { cc.text_secondary },
-            border: Border { radius: 9.0.into(), ..Border::default() },
+            border: Border { radius: 16.0.into(), ..Border::default() },
             shadow: Shadow::default(),
         }
     })
@@ -200,12 +200,12 @@ fn login_input<'a>(
         .size(14)
         .style(move |_t, status| {
             let mut st = style::input(&cc);
-            let border_color = match status {
-                text_input::Status::Focused => cc.accent,
-                text_input::Status::Hovered => cc.accent_hover,
-                _ => cc.border_strong,
+            let (border_color, width) = match status {
+                text_input::Status::Focused => (cc.accent, 2.0),
+                text_input::Status::Hovered => (cc.border_strong, 1.0),
+                _ => (cc.border, 1.0),
             };
-            st.border = Border { color: border_color, width: 1.0, radius: 10.0.into() };
+            st.border = Border { color: border_color, width, radius: 12.0.into() };
             st
         });
     if secure {
@@ -220,7 +220,7 @@ fn login_input<'a>(
 fn primary_button<'a>(c: &Colors, label: &str, icon_name: Option<&str>, msg: Option<Message>) -> El<'a> {
     let cc = *c;
     let enabled = msg.is_some();
-    let fg = if enabled { cc.text_on_accent } else { cc.text_muted };
+    let fg = if enabled { cc.text_on_accent } else { cc.text_secondary };
     let mut content = Row::new().spacing(8).align_y(Alignment::Center);
     if let Some(ic) = icon_name {
         content = content.push(icons::icon(ic, 15.0, fg));
@@ -228,20 +228,21 @@ fn primary_button<'a>(c: &Colors, label: &str, icon_name: Option<&str>, msg: Opt
     content = content.push(text(label.to_string()).size(14).color(fg).font(SEMIBOLD));
     button(container(content).width(Length::Fill).align_x(Alignment::Center))
         .width(Length::Fill)
-        .padding([11, 14])
+        .padding([12, 16])
         .style(move |_t, status| {
             let bg = if !enabled {
-                Color { a: 0.30, ..cc.accent }
+                cc.alpha(cc.text_muted, 0.10)
             } else {
                 match status {
                     button::Status::Hovered => cc.accent_hover,
+                    button::Status::Pressed => style::press_shade(cc.accent),
                     _ => cc.accent,
                 }
             };
             button::Style {
                 background: Some(Background::Color(bg)),
                 text_color: fg,
-                border: Border { radius: 10.0.into(), ..Border::default() },
+                border: Border { radius: 24.0.into(), ..Border::default() },
                 shadow: Shadow::default(),
             }
         })
@@ -251,25 +252,31 @@ fn primary_button<'a>(c: &Colors, label: &str, icon_name: Option<&str>, msg: Opt
 
 fn secondary_button<'a>(c: &Colors, label: &str, icon_name: Option<&str>, msg: Option<Message>) -> El<'a> {
     let cc = *c;
-    let fg = cc.text;
-    let mut content = Row::new().spacing(7).align_y(Alignment::Center);
+    let enabled = msg.is_some();
+    let fg = if enabled { cc.accent } else { cc.text_secondary };
+    let mut content = Row::new().spacing(8).align_y(Alignment::Center);
     if let Some(ic) = icon_name {
-        content = content.push(icons::icon(ic, 14.0, fg));
+        content = content.push(icons::icon(ic, 15.0, fg));
     }
     content = content.push(text(label.to_string()).size(13.5).color(fg).font(SEMIBOLD));
     button(container(content).width(Length::Fill).align_x(Alignment::Center))
         .width(Length::Fill)
-        .padding([10, 12])
+        .padding([11, 14])
         .style(move |_t, status| {
-            let bg = match status {
-                button::Status::Hovered => Some(cc.hover),
-                button::Status::Pressed => Some(cc.active),
-                _ => None,
+            // Material 3 filled tonal button (secondary container).
+            let bg = if !enabled {
+                cc.alpha(cc.text_muted, 0.10)
+            } else {
+                match status {
+                    button::Status::Hovered => Color { a: 0.26, ..cc.accent },
+                    button::Status::Pressed => Color { a: 0.34, ..cc.accent },
+                    _ => cc.accent_soft,
+                }
             };
             button::Style {
-                background: bg.map(Background::Color),
-                text_color: cc.text,
-                border: Border { color: cc.border_strong, width: 1.0, radius: 10.0.into() },
+                background: Some(Background::Color(bg)),
+                text_color: fg,
+                border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 24.0.into() },
                 shadow: Shadow::default(),
             }
         })
@@ -285,11 +292,15 @@ fn link_action<'a>(c: &Colors, label: &str, icon_name: Option<&str>, msg: Messag
         content = content.push(icons::icon(ic, 13.0, cc.accent));
     }
     button(content)
-        .padding([5, 8])
+        .padding([6, 10])
         .style(move |_t, status| button::Style {
-            background: None,
+            background: match status {
+                button::Status::Hovered => Some(Background::Color(Color { a: 0.10, ..cc.accent })),
+                button::Status::Pressed => Some(Background::Color(Color { a: 0.16, ..cc.accent })),
+                _ => None,
+            },
             text_color: if matches!(status, button::Status::Hovered) { cc.accent_hover } else { cc.accent },
-            border: Border::default(),
+            border: Border { radius: 8.0.into(), ..Border::default() },
             shadow: Shadow::default(),
         })
         .on_press(msg)
@@ -299,11 +310,15 @@ fn link_action<'a>(c: &Colors, label: &str, icon_name: Option<&str>, msg: Messag
 fn quiet_action<'a>(c: &Colors, label: &str, msg: Message) -> El<'a> {
     let cc = *c;
     button(text(label.to_string()).size(12.5).color(cc.text_secondary).font(SEMIBOLD))
-        .padding([5, 8])
+        .padding([6, 10])
         .style(move |_t, status| button::Style {
-            background: None,
+            background: match status {
+                button::Status::Hovered => Some(Background::Color(cc.hover)),
+                button::Status::Pressed => Some(Background::Color(cc.active)),
+                _ => None,
+            },
             text_color: if matches!(status, button::Status::Hovered) { cc.text } else { cc.text_secondary },
-            border: Border::default(),
+            border: Border { radius: 24.0.into(), ..Border::default() },
             shadow: Shadow::default(),
         })
         .on_press(msg)
@@ -322,10 +337,10 @@ fn notice_box<'a>(app: &'a App, msg: &str, dismiss: Option<Message>) -> El<'a> {
     let cc = *c;
     container(r)
         .width(Length::Fill)
-        .padding(10)
+        .padding(12)
         .style(move |_t| container::Style {
             background: Some(Background::Color(Color { a: 0.12, ..cc.warning })),
-            border: Border { color: Color { a: 0.5, ..cc.warning }, width: 1.0, radius: 10.0.into() },
+            border: Border { color: Color { a: 0.4, ..cc.warning }, width: 1.0, radius: 12.0.into() },
             ..container::Style::default()
         })
         .into()
@@ -448,10 +463,10 @@ fn oauth_panel<'a>(app: &'a App) -> El<'a> {
                 )),
         )
         .width(Length::Fill)
-        .padding(16)
+        .padding(18)
         .style(move |_t| container::Style {
             background: Some(Background::Color(cc.surface)),
-            border: Border { color: cc.border, width: 1.0, radius: 10.0.into() },
+            border: Border { color: cc.border, width: 1.0, radius: 16.0.into() },
             ..container::Style::default()
         });
         col = col.push(code_box);
@@ -514,10 +529,10 @@ fn saved_accounts<'a>(app: &'a App) -> El<'a> {
         col = col.push(
             container(r)
                 .width(Length::Fill)
-                .padding([9, 11])
+                .padding([11, 12])
                 .style(move |_t| container::Style {
                     background: Some(Background::Color(cc.surface)),
-                    border: Border { color: cc.border, width: 1.0, radius: 10.0.into() },
+                    border: Border { color: cc.border, width: 1.0, radius: 16.0.into() },
                     ..container::Style::default()
                 }),
         );

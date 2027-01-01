@@ -122,7 +122,7 @@ pub(crate) fn file_row<'a>(c: &Colors, f: &FileDiff, selected: bool, msg: Messag
             border: Border {
                 color: if selected { accent } else { Color::TRANSPARENT },
                 width: if selected { 1.0 } else { 0.0 },
-                radius: 5.0.into(),
+                radius: 10.0.into(),
             },
             ..container::Style::default()
         }),
@@ -263,7 +263,7 @@ fn commit_row<'a>(
             border: Border {
                 color: if selected { accent } else { Color::TRANSPARENT },
                 width: if selected { 1.0 } else { 0.0 },
-                radius: 5.0.into(),
+                radius: 10.0.into(),
             },
             ..container::Style::default()
         }),

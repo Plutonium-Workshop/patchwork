@@ -187,7 +187,7 @@ fn selected_style(c: &Colors, active: bool) -> impl Fn(&iced::Theme, button::Sta
         let mut st = style::button_style(&cc, ButtonKind::Subtle)(t, s);
         if active {
             st.background = Some(Background::Color(cc.accent_soft));
-            st.border = Border { color: cc.accent, width: 1.0, radius: 6.0.into() };
+            st.border = Border { color: cc.accent, width: 1.0, radius: 12.0.into() };
         }
         st
     }
@@ -196,7 +196,7 @@ fn selected_style(c: &Colors, active: bool) -> impl Fn(&iced::Theme, button::Sta
 fn selectable_row<'a>(c: &Colors, active: bool, content: impl Into<El<'a>>, msg: Message) -> El<'a> {
     button(content.into())
         .width(Length::Fill)
-        .padding([7, 9])
+        .padding([8, 10])
         .style(selected_style(c, active))
         .on_press(msg)
         .into()
@@ -451,15 +451,15 @@ fn tab_strip<'a>(app: &'a App) -> El<'a> {
                 Row::new()
                     .spacing(6)
                     .align_y(Alignment::Center)
-                    .push(icons::icon(tab.icon(), 14.0, if active { c.accent } else { c.text_secondary }))
+                    .push(icons::icon(tab.icon(), 15.0, if active { c.accent } else { c.text_secondary }))
                     .push(
                         text(tab.label())
                             .size(13.0)
-                            .color(if active { c.text } else { c.text_secondary })
+                            .color(if active { c.accent } else { c.text_secondary })
                             .font(SEMI),
                     ),
             )
-            .padding([8, 11])
+            .padding([9, 14])
             .style(move |t, s| style::tab_style(&cc, active)(t, s))
             .on_press(cmsg(CloudflareMsg::SetTab(tab))),
         );

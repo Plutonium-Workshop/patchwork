@@ -14,11 +14,11 @@ use iced::{Alignment, Background, Border, Color, Length, Shadow};
 /// Keycap plus action label used in the palette footer.
 fn key_hint<'a>(c: &Colors, key: &str, action: &str) -> El<'a> {
     let cc = *c;
-    let cap = container(text(key.to_string()).size(11.0).color(c.text).font(common::MONO))
-        .padding([2, 6])
+    let cap = container(text(key.to_string()).size(11.0).color(c.text_secondary).font(common::MONO))
+        .padding([2, 7])
         .style(move |_t| container::Style {
-            background: Some(Background::Color(cc.elevated)),
-            border: Border { color: cc.border_strong, width: 1.0, radius: 4.0.into() },
+            background: Some(Background::Color(cc.input_bg)),
+            border: Border { color: cc.border, width: 1.0, radius: 6.0.into() },
             ..container::Style::default()
         });
     Row::new()
@@ -49,14 +49,14 @@ pub fn view(app: &App) -> Option<El<'_>> {
     let search: El<'_> = text_input("Type a command, repository, or workspace…", app.palette.query.as_str())
         .id(text_input::Id::new("patchwork-palette-query"))
         .on_input(|v| Message::Palette(PaletteMsg::Query(v)))
-        .padding([10, 12])
+        .padding([11, 16])
         .size(14)
-        .style(move |_t, _s| style::input(&cc))
+        .style(move |_t, s| style::search_input(&cc)(_t, s))
         .into();
     let search_row: El<'_> = container(search).width(Length::Fill).into();
 
     // ---------- Results ----------
-    let mut list = Column::new().spacing(2).width(Length::Fill);
+    let mut list = Column::new().spacing(3).width(Length::Fill);
     if entries.is_empty() {
         list = list.push(common::empty(
             c,
@@ -82,10 +82,10 @@ pub fn view(app: &App) -> Option<El<'_>> {
         }
         if !e.hint.is_empty() {
             let hint_box = container(text(e.hint.clone()).size(11.0).color(c.text_muted).font(common::MONO))
-                .padding([1, 6])
+                .padding([2, 7])
                 .style(move |_t| container::Style {
-                    background: Some(Background::Color(cc.elevated)),
-                    border: Border { color: cc.border, width: 1.0, radius: 4.0.into() },
+                    background: Some(Background::Color(cc.input_bg)),
+                    border: Border { color: cc.border, width: 1.0, radius: 6.0.into() },
                     ..container::Style::default()
                 });
             row = row.push(hint_box);
@@ -93,17 +93,17 @@ pub fn view(app: &App) -> Option<El<'_>> {
 
         let btn = button(row)
             .width(Length::Fill)
-            .padding([7, 10])
+            .padding([10, 14])
             .style(move |_t, status| {
                 let bg = match status {
-                    button::Status::Hovered => Some(cc.hover),
-                    button::Status::Pressed => Some(cc.active),
+                    button::Status::Hovered => Some(if is_sel { Color { a: 0.24, ..cc.accent } } else { cc.hover }),
+                    button::Status::Pressed => Some(if is_sel { Color { a: 0.32, ..cc.accent } } else { cc.active }),
                     _ => if is_sel { Some(cc.accent_soft) } else { None },
                 };
                 button::Style {
                     background: bg.map(Background::Color),
                     text_color: if is_sel { cc.text } else { cc.text_secondary },
-                    border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 6.0.into() },
+                    border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 24.0.into() },
                     shadow: Shadow::default(),
                 }
             })
@@ -111,7 +111,7 @@ pub fn view(app: &App) -> Option<El<'_>> {
         list = list.push(btn);
     }
 
-    let list_height = if entries.is_empty() { 120.0 } else { (entries.len() as f32 * 38.0 + 8.0).clamp(80.0, 420.0) };
+    let list_height = if entries.is_empty() { 214.0 } else { (entries.len() as f32 * 43.0 + 8.0).clamp(80.0, 420.0) };
     let results: El<'_> = scrollable(list)
         .height(Length::Fixed(list_height))
         .width(Length::Fill)
@@ -143,8 +143,8 @@ pub fn view(app: &App) -> Option<El<'_>> {
             .push(footer),
     )
     .width(Length::Fixed(640.0))
-    .padding(14)
-    .style(move |_t| style::card_pad(&cc));
+    .padding(16)
+    .style(move |_t| style::dialog(&cc));
 
     // Top-centered panel over a dimmed backdrop. Clicking the backdrop closes the
     // palette; the panel itself is wrapped in a mouse area that swallows the press

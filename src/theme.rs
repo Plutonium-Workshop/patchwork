@@ -1,5 +1,7 @@
-//! Design tokens for Patchwork. The default palette is derived from the brandmark:
-//! near-black surfaces, soft white text and the "patchwork mint" accent (#9CD3C0).
+//! Design tokens for Patchwork. The palette uses Material 3 colour roles built around
+//! the brand: layered tonal surfaces, clear outlines, and the "patchwork mint" primary
+//! accent (#9CD3C0). Dark themes stay near-black; the light theme uses soft mint-tinted
+//! surfaces.
 
 use crate::config::{AccentChoice, Settings, ThemeChoice};
 use iced::{Color, Font, Theme};
@@ -97,8 +99,9 @@ fn accent_for(accent: AccentChoice, dark: bool) -> Color {
     if dark {
         c
     } else {
-        // Darken the accent for sufficient contrast on light surfaces.
-        mix(c, rgb(0x0E1513), 0.34)
+        // Darken the accent for Material 3 light-theme contrast: white filled-button
+        // labels and accent-colored text on tonal surfaces both reach 4.5:1.
+        mix(c, rgb(0x0B1512), 0.52)
     }
 }
 
@@ -118,10 +121,12 @@ impl Colors {
 
     fn dark(settings: &Settings) -> Colors {
         let accent = accent_for(settings.accent, true);
+        // Material tonal elevation: each level lifts the surface with a slight lift of
+        // white on the darkest base, keeping content and navigation clearly separated.
         let (bg, surface, elevated, hover, active) = match settings.theme {
-            ThemeChoice::Midnight => (rgb(0x000000), rgb(0x08090B), rgb(0x0F1114), rgb(0x16191D), rgb(0x1C2025)),
-            ThemeChoice::Graphite => (rgb(0x0F1011), rgb(0x161819), rgb(0x1E2123), rgb(0x24282B), rgb(0x2B3033)),
-            _ => (rgb(0x08090A), rgb(0x0E1113), rgb(0x15191C), rgb(0x1B2024), rgb(0x22282D)),
+            ThemeChoice::Midnight => (rgb(0x000000), rgb(0x0D1312), rgb(0x161D1B), rgb(0x1C2522), rgb(0x25302C)),
+            ThemeChoice::Graphite => (rgb(0x101213), rgb(0x191C1D), rgb(0x222627), rgb(0x282D2E), rgb(0x303637)),
+            _ => (rgb(0x0C1211), rgb(0x161D1B), rgb(0x1F2725), rgb(0x25302D), rgb(0x2E3A36)),
         };
         Colors {
             is_dark: true,
@@ -130,63 +135,65 @@ impl Colors {
             elevated,
             hover,
             active,
-            border: mix(surface, rgb(0xFFFFFF), 0.08),
-            border_strong: mix(surface, rgb(0xFFFFFF), 0.16),
-            text: rgb(0xEDF2F0),
-            text_secondary: rgb(0xA3AEAB),
-            text_muted: rgb(0x6B7674),
+            border: mix(surface, rgb(0xFFFFFF), 0.10),
+            border_strong: mix(surface, rgb(0xFFFFFF), 0.20),
+            text: rgb(0xE7EFEB),
+            text_secondary: rgb(0xB4C0BC),
+            text_muted: rgb(0x84938E),
             text_on_accent: rgb(0x071410),
-            input_bg: mix(bg, surface, 0.4),
+            input_bg: mix(surface, rgb(0xFFFFFF), 0.05),
             accent,
             accent_hover: mix(accent, rgb(0xFFFFFF), 0.18),
-            accent_soft: alpha(accent, 0.14),
-            success: rgb(0x6FD08C),
-            danger: rgb(0xF07178),
-            warning: rgb(0xE8B45A),
-            info: rgb(0x7AA2F7),
-            purple: rgb(0xB69CF5),
-            add_bg: rgb(0x10291D),
-            add_fg: rgb(0x8FE3AC),
-            del_bg: rgb(0x32181B),
-            del_fg: rgb(0xF58A92),
-            hunk_bg: rgb(0x15232C),
-            hunk_fg: rgb(0x8FB8CE),
-            selection: mix(accent, bg, 0.78),
+            accent_soft: alpha(accent, 0.16),
+            success: rgb(0x86D9A4),
+            danger: rgb(0xFFB4AB),
+            warning: rgb(0xF2C46B),
+            info: rgb(0xA6C8FF),
+            purple: rgb(0xD3BCFF),
+            add_bg: rgb(0x12301F),
+            add_fg: rgb(0x9BE6B4),
+            del_bg: rgb(0x3B1E1E),
+            del_fg: rgb(0xFFB4AB),
+            hunk_bg: rgb(0x172E38),
+            hunk_fg: rgb(0xA3CDD8),
+            selection: mix(accent, bg, 0.74),
             overlay: Color::from_rgba(0.0, 0.0, 0.0, 0.62),
-            tooltip_bg: rgb(0x22282D),
+            tooltip_bg: mix(surface, rgb(0xFFFFFF), 0.10),
         }
     }
 
     fn light(settings: &Settings) -> Colors {
         let accent = accent_for(settings.accent, false);
+        // Material 3 light: soft mint-tinted canvas, white tonal cards, and a clear
+        // outline hierarchy for fields and dividers.
         Colors {
             is_dark: false,
-            bg: rgb(0xF2F5F4),
+            bg: rgb(0xF3F8F5),
             surface: rgb(0xFFFFFF),
             elevated: rgb(0xFFFFFF),
-            hover: rgb(0xEDF2F0),
-            active: rgb(0xE3EAE7),
-            border: rgb(0xDCE3E0),
-            border_strong: rgb(0xC4CECA),
-            text: rgb(0x101615),
-            text_secondary: rgb(0x46524F),
-            text_muted: rgb(0x74817D),
+            hover: rgb(0xEAF2EE),
+            active: rgb(0xDDE9E3),
+            border: rgb(0xD4E0DA),
+            border_strong: rgb(0xB5C7BF),
+            text: rgb(0x131C19),
+            text_secondary: rgb(0x45534E),
+            text_muted: rgb(0x5E6E68),
             text_on_accent: rgb(0xFFFFFF),
-            input_bg: rgb(0xF7FAF9),
+            input_bg: rgb(0xEEF5F1),
             accent,
             accent_hover: mix(accent, rgb(0x000000), 0.12),
-            accent_soft: alpha(accent, 0.12),
-            success: rgb(0x23875A),
-            danger: rgb(0xC23945),
-            warning: rgb(0xA66A12),
-            info: rgb(0x2F62C4),
-            purple: rgb(0x6E4BC2),
-            add_bg: rgb(0xE1F4E8),
-            add_fg: rgb(0x1B6537),
-            del_bg: rgb(0xFBE6E8),
-            del_fg: rgb(0x9A2E37),
-            hunk_bg: rgb(0xE4EFF7),
-            hunk_fg: rgb(0x2A5873),
+            accent_soft: alpha(accent, 0.14),
+            success: rgb(0x1E7A50),
+            danger: rgb(0xB3261E),
+            warning: rgb(0x946200),
+            info: rgb(0x2D5BB8),
+            purple: rgb(0x6750A4),
+            add_bg: rgb(0xDDF3E4),
+            add_fg: rgb(0x175C33),
+            del_bg: rgb(0xFBE5E4),
+            del_fg: rgb(0x8C1D18),
+            hunk_bg: rgb(0xE2EEF7),
+            hunk_fg: rgb(0x28566F),
             selection: mix(accent, rgb(0xFFFFFF), 0.74),
             overlay: Color::from_rgba(0.05, 0.08, 0.07, 0.42),
             tooltip_bg: rgb(0x1B2220),
@@ -264,7 +271,10 @@ mod tests {
         let c = Colors::build(&Settings::default(), true);
         assert!(c.is_dark);
         assert_eq!(hex_string(c.accent), "#9cd3c0");
-        assert_eq!(hex_string(c.bg), "#08090a");
+        // Material tonal surfaces: a deep mint-tinted canvas with a lifted card surface.
+        assert_eq!(hex_string(c.bg), "#0c1211");
+        assert_eq!(hex_string(c.surface), "#161d1b");
+        assert_ne!(c.bg, c.surface);
     }
 
     #[test]
@@ -275,5 +285,61 @@ mod tests {
         assert!(Colors::build(&s, true).is_dark);
         s.theme = ThemeChoice::PatchworkLight;
         assert!(!Colors::build(&s, true).is_dark);
+    }
+
+    fn linear(channel: f32) -> f32 {
+        if channel <= 0.03928 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(c: Color) -> f32 {
+        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (la, lb) = (luminance(a), luminance(b));
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Solid composite of a translucent foreground over an opaque background.
+    fn blend(fg: Color, bg: Color, alpha: f32) -> Color {
+        Color {
+            r: fg.r * alpha + bg.r * (1.0 - alpha),
+            g: fg.g * alpha + bg.g * (1.0 - alpha),
+            b: fg.b * alpha + bg.b * (1.0 - alpha),
+            a: 1.0,
+        }
+    }
+
+    #[test]
+    fn light_theme_controls_meet_contrast() {
+        for accent in AccentChoice::ALL {
+            let mut s = Settings::default();
+            s.theme = ThemeChoice::PatchworkLight;
+            s.accent = accent;
+            let c = Colors::build(&s, false);
+            assert!(!c.is_dark);
+            // Filled Primary button: white label on the accent fill.
+            assert!(
+                contrast(c.text_on_accent, c.accent) >= 4.5,
+                "filled button contrast for {accent:?}: {:.2}",
+                contrast(c.text_on_accent, c.accent)
+            );
+            // Filled tonal button, active navigation pill and badge text: accent on accent_soft.
+            let tonal_bg = blend(c.accent, c.surface, 0.14);
+            assert!(
+                contrast(c.accent, tonal_bg) >= 4.5,
+                "tonal label contrast for {accent:?}: {:.2}",
+                contrast(c.accent, tonal_bg)
+            );
+            // Muted and secondary text on cards and the page canvas.
+            assert!(contrast(c.text_muted, c.surface) >= 4.5, "muted text contrast for {accent:?}: {:.2}", contrast(c.text_muted, c.surface));
+            assert!(contrast(c.text_secondary, c.surface) >= 4.5, "secondary text contrast for {accent:?}: {:.2}", contrast(c.text_secondary, c.surface));
+            assert!(contrast(c.text_muted, c.bg) >= 4.5, "muted text on page contrast for {accent:?}: {:.2}", contrast(c.text_muted, c.bg));
+        }
     }
 }

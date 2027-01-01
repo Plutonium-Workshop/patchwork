@@ -36,23 +36,44 @@ pub fn view(app: &App) -> El<'_> {
         SettingsSection::About => about_section(app),
     };
 
-    let mut nav = iced::widget::Column::new().spacing(2).width(Length::Fill).padding(12);
+    let mut nav = iced::widget::Column::new().spacing(3).width(Length::Fill).padding([14, 12]);
     for section in SettingsSection::ALL {
         nav = nav.push(nav_item(app, section));
     }
 
+    let badge = container(icons::icon("settings", 20.0, c.accent))
+        .width(40)
+        .height(40)
+        .center_x(40)
+        .center_y(40)
+        .style(move |_t| iced::widget::container::Style {
+            background: Some(iced::Background::Color(cc.accent_soft)),
+            border: iced::Border { radius: 20.0.into(), ..iced::Border::default() },
+            ..iced::widget::container::Style::default()
+        });
+    let titles = iced::widget::Column::new()
+        .spacing(4)
+        .width(Length::Fill)
+        .push(h1(c, "Settings"))
+        .push(text("Tune Patchwork to the way you work".to_string()).size(13).color(c.text_secondary));
     let header = iced::widget::Row::new()
-        .spacing(10)
+        .spacing(12)
         .align_y(Alignment::Center)
         .width(Length::Fill)
-        .push(icons::icon("settings", 20.0, c.accent))
-        .push(h1(c, "Settings"))
-        .push(muted(c, "Tune Patchwork to the way you work"))
-        .push(hfill())
-        .push(small(c, format!("Patchwork v{}", env!("CARGO_PKG_VERSION"))));
+        .push(badge)
+        .push(titles)
+        .push(
+            container(small(c, format!("Patchwork v{}", env!("CARGO_PKG_VERSION"))))
+                .padding([5, 12])
+                .style(move |_t| iced::widget::container::Style {
+                    background: Some(iced::Background::Color(cc.input_bg)),
+                    border: iced::Border { color: cc.border, width: 1.0, radius: 8.0.into() },
+                    ..iced::widget::container::Style::default()
+                }),
+        );
 
     let left = container(common::scroll(c, nav))
-        .width(Length::Fixed(222.0))
+        .width(Length::Fixed(238.0))
         .height(Length::Fill);
     let divider = iced::widget::vertical_rule(1).style(move |_t| style::rule_style(&cc));
     let body = container(iced::widget::Column::new().width(Length::Fill).push(content))
@@ -62,11 +83,11 @@ pub fn view(app: &App) -> El<'_> {
         .width(Length::Fill)
         .height(Length::Fill);
 
-    iced::widget::Column::new()
+    let col = iced::widget::Column::new()
         .spacing(0)
         .width(Length::Fill)
         .height(Length::Fill)
-        .push(container(header).padding([16, 22]).width(Length::Fill))
+        .push(container(header).padding(iced::Padding { top: 20.0, right: 24.0, bottom: 16.0, left: 24.0 }).width(Length::Fill))
         .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
         .push(
             iced::widget::Row::new()
@@ -75,7 +96,11 @@ pub fn view(app: &App) -> El<'_> {
                 .push(left)
                 .push(divider)
                 .push(right),
-        )
+        );
+    container(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_t| style::app_bg(&cc))
         .into()
 }
 
@@ -85,22 +110,22 @@ fn nav_item<'a>(app: &'a App, section: SettingsSection) -> El<'a> {
     let active = app.settings_ui.section == section;
     button(
         iced::widget::Row::new()
-            .spacing(10)
+            .spacing(12)
             .align_y(Alignment::Center)
             .push(icons::icon(
                 section.icon(),
-                15.0,
+                18.0,
                 if active { c.accent } else { c.text_secondary },
             ))
             .push(
                 text(section.label())
-                    .size(13.0)
-                    .color(if active { c.text } else { c.text_secondary })
+                    .size(13.5)
+                    .color(if active { c.accent } else { c.text_secondary })
                     .font(SEMI),
             ),
     )
     .width(Length::Fill)
-    .padding([9, 12])
+    .padding([10, 12])
     .style(move |_t, s| style::nav_item(&cc, active)(_t, s))
     .on_press(Message::SettingsUi(SettingsMsg::SetSection(section)))
     .into()

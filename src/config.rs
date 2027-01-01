@@ -201,7 +201,7 @@ impl Default for Settings {
             theme: ThemeChoice::PatchworkDark,
             accent: AccentChoice::Mint,
             sidebar_visible: true,
-            sidebar_width: 236.0,
+            sidebar_width: 256.0,
             editor_font_size: 14.0,
             editor_tab_size: 4,
             editor_word_wrap: false,

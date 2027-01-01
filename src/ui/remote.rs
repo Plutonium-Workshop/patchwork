@@ -97,12 +97,12 @@ pub fn view(app: &App) -> El<'_> {
             .spacing(0)
             .width(Length::Fill)
             .height(Length::Fill)
-            .push(container(tab_bar(app)).padding([0, 22]).width(Length::Fill))
+            .push(container(tab_bar(app)).padding(iced::Padding { top: 10.0, right: 24.0, bottom: 8.0, left: 24.0 }).width(Length::Fill))
             .push(gap(0.0, 10.0))
             .push(scroll(
                 c,
                 container(tab_content(app))
-                    .padding(iced::Padding { top: 0.0, right: 22.0, bottom: 24.0, left: 22.0 })
+                    .padding(iced::Padding { top: 0.0, right: 24.0, bottom: 24.0, left: 24.0 })
                     .width(Length::Fill),
             ))
             .into(),
@@ -155,7 +155,10 @@ fn header(app: &App) -> El<'_> {
         (false, Some(repo)) if repo.stargazers_count > 0 => format!("Star · {}", format_number(repo.stargazers_count)),
         _ => "Star".into(),
     };
-    title = title.push(btn_icon(
+    // Repository actions sit in their own row below the title, so long repository names,
+    // badges and pill buttons do not fight for the same line.
+    let mut actions = Row::new().spacing(6).align_y(Alignment::Center);
+    actions = actions.push(btn_icon(
         c,
         "star",
         Some(&star_label),
@@ -171,29 +174,29 @@ fn header(app: &App) -> El<'_> {
     let watch_msg = r
         .watching
         .map(|(subscribed, _)| Message::Remote(RemoteMsg::SetWatch { subscribed: !subscribed, ignored: false }));
-    title = title.push(btn_icon(c, "eye", Some(watch_label), if signed_in { watch_msg } else { None }, ButtonKind::Secondary));
-    title = title.push(btn_icon(
+    actions = actions.push(btn_icon(c, "eye", Some(watch_label), if signed_in { watch_msg } else { None }, ButtonKind::Secondary));
+    actions = actions.push(btn_icon(
         c,
         "fork",
         Some("Fork"),
         (signed_in && has_repo).then_some(Message::Remote(RemoteMsg::Fork)),
         ButtonKind::Secondary,
     ));
-    title = title.push(btn_icon(
+    actions = actions.push(btn_icon(
         c,
         "download",
         Some(if r.clone_busy { "Cloning…" } else { "Clone" }),
         (signed_in && has_repo && !r.clone_busy).then_some(Message::Remote(RemoteMsg::Clone)),
         ButtonKind::Primary,
     ));
-    title = title.push(btn_icon(
+    actions = actions.push(btn_icon(
         c,
         "external",
         Some("Browser"),
         has_repo.then_some(Message::Remote(RemoteMsg::OpenInBrowser)),
         ButtonKind::Ghost,
     ));
-    title = title.push(icon_btn(c, "refresh", Some(Message::Remote(RemoteMsg::Refresh)), ButtonKind::Ghost));
+    actions = actions.push(icon_btn(c, "refresh", Some(Message::Remote(RemoteMsg::Refresh)), ButtonKind::Ghost));
 
     let mut info = Column::new().spacing(6).width(Length::Fill);
     if let Some(repo) = repo {
@@ -235,8 +238,9 @@ fn header(app: &App) -> El<'_> {
     Column::new()
         .spacing(10)
         .width(Length::Fill)
-        .push(container(title).padding(iced::Padding { top: 16.0, right: 22.0, bottom: 0.0, left: 22.0 }).width(Length::Fill))
-        .push(container(info).padding(iced::Padding { top: 0.0, right: 22.0, bottom: 12.0, left: 22.0 }).width(Length::Fill))
+        .push(container(title).padding(iced::Padding { top: 22.0, right: 24.0, bottom: 0.0, left: 24.0 }).width(Length::Fill))
+        .push(container(actions).padding(iced::Padding { top: 10.0, right: 24.0, bottom: 0.0, left: 24.0 }).width(Length::Fill))
+        .push(container(info).padding(iced::Padding { top: 10.0, right: 24.0, bottom: 14.0, left: 24.0 }).width(Length::Fill))
         .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
         .into()
 }
@@ -1387,9 +1391,9 @@ fn full_page<'a>(c: &Colors, head: El<'a>, body: El<'a>) -> El<'a> {
             .spacing(0)
             .width(Length::Fill)
             .height(Length::Fill)
-            .push(container(head).padding([16, 22]).width(Length::Fill))
+            .push(container(head).padding(iced::Padding { top: 22.0, right: 24.0, bottom: 16.0, left: 24.0 }).width(Length::Fill))
             .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
-            .push(scroll(c, container(body).padding(22).width(Length::Fill))),
+            .push(scroll(c, container(body).padding(24).width(Length::Fill))),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -1632,7 +1636,7 @@ fn code_view<'a>(c: &Colors, lines: &'a [Vec<crate::syntax::StyledSpan>]) -> El<
         .padding([8, 0])
         .style(move |_t| container::Style {
             background: Some(iced::Background::Color(cc.input_bg)),
-            border: iced::Border { color: cc.border, width: 1.0, radius: 6.0.into() },
+            border: iced::Border { color: cc.border, width: 1.0, radius: 12.0.into() },
             ..container::Style::default()
         })
         .into()
@@ -1679,7 +1683,7 @@ fn diff_view<'a>(c: &Colors, diff: &'a FileDiff) -> El<'a> {
         .padding([6, 0])
         .style(move |_t| container::Style {
             background: Some(iced::Background::Color(cc.input_bg)),
-            border: iced::Border { color: cc.border, width: 1.0, radius: 6.0.into() },
+            border: iced::Border { color: cc.border, width: 1.0, radius: 12.0.into() },
             ..container::Style::default()
         })
         .into()

@@ -13,7 +13,7 @@ src/
 ├── message.rs           Root Message enum (all screens, overlays, window and keyboard events)
 ├── state.rs             All per-screen UI state, per-screen *Msg enums, Modal forms, PendingAction
 ├── config.rs            Settings struct, ThemeChoice, AccentChoice, PullStrategy, MergeMethod, shortcuts
-├── theme.rs             Colour tokens derived from the brandmark; light/dark palettes; ANSI colours
+├── theme.rs             Material 3-inspired colour tokens derived from the brandmark; tonal light/dark palettes; ANSI colours
 ├── icons.rs             Inline stroke SVG icon set, cached handles
 ├── util.rs              Paths, time/number formatting, fuzzy matching, opening URLs/paths/Explorer
 ├── auth/mod.rs          OAuth Device Flow, token validation, Windows Credential Manager, Secret wrapper
@@ -55,10 +55,10 @@ src/
 │   ├── templates.rs     GitHub template search/generate, local template create/edit/delete
 │   └── misc.rs          Modals (clone progress, release notes generation), confirmations, pending actions, Settings, updater install
 └── ui/                  View layer (the Elm "view" half)
-    ├── style.rs         Shared widget styles (buttons, inputs, cards, badges, scrollbars, title/status bar)
-    ├── common.rs        Building blocks: page/card/section, text tokens, inputs, textarea, tabs, states,
+    ├── style.rs         Material 3-inspired widget styles and shape scale (buttons, inputs, cards, dialogs, badges, scrollbars, title/status bar)
+    ├── common.rs        Building blocks: page/card/section, text tokens, inputs, search bar, textarea, tabs, states,
     │                    markdown subset renderer, diff viewer, modal frame, avatar
-    ├── shell.rs         Window composition: in-app header, sidebar, status bar, toasts, screen dispatch, overlays
+    ├── shell.rs         Window composition: top app bar, navigation drawer, status bar, toasts, screen dispatch, overlays
     ├── markdown.rs      Markdown renderer (inline spans, code blocks, tables, lists, quotes, downloaded images and SVG badges, link chips for failed loads)
     ├── ports.rs         Ports & tunnels screen (listeners, quick commands, cloudflared tunnels)
     ├── login.rs, dashboard.rs, repos.rs, remote.rs, issues.rs, pulls.rs, actions.rs, notifications.rs,
@@ -165,7 +165,13 @@ SQLite file at `%LOCALAPPDATA%\Patchwork\patchwork.db` (`util::db_path()`), open
 - `notify(title, body)` raises WinRT toasts through `tauri-winrt-notification`; `system_prefers_dark` reads `AppsUseLightTheme`; `open_in_editor` and `util::reveal_in_explorer`/`open_url` shell out to the configured editor, Explorer or the default browser.
 - Project registration is also done by the installer so links work before the first launch.
 
-## 12. Extension points
+## 12. Design system
+
+The interface takes inspiration from Google Material 3 while keeping Patchwork's brandmark and accent colors. `theme::Colors` provides layered tonal surfaces (`bg`, `surface`, `elevated`, `hover`, `active`), clear outlines (`border`, `border_strong`), primary and container tones (`accent`, `accent_hover`, `accent_soft`) and semantic colours. Light-theme accents are darkened until filled buttons and accent-colored text on tonal surfaces reach 4.5:1 contrast. `ui::style` defines the shape scale (`RADIUS_XS` 8 for chips, `RADIUS_SM` 12 for inputs, `RADIUS` 16 for cards, `RADIUS_MD` 24 for dialogs and pills) and the widget styles: filled, filled tonal, outlined (`ButtonKind::Outlined`) and text buttons, including pressed fills and neutral disabled fills; pill navigation and tab indicators with state layers; tonal cards; rounded search fields; and elevated dialogs. `ui::common` owns the button foreground colors because Iced child labels carry explicit colors, so disabled buttons use readable secondary text instead of relying on the style alone.
+
+`ui::common` exposes the shared page heading (large title with supporting line and trailing actions), cards, section blocks, inputs, tabs, badges, empty/error states and the modal frame. `ui::shell` composes the Material 3-style top app bar (clickable Home brand, back, pill search, tonal Commands button, round help/bell buttons, account chip), the navigation drawer (grouped destinations, active pill, open-repository chip, Settings footer and clickable Hide sidebar row), the status bar, toasts, and the breadcrumb shown when the sidebar is hidden. The Dashboard, sign-in screen, command palette and Settings navigation use the same shape and colour tokens.
+
+## 13. Extension points
 
 - **New GitHub calls**: add a typed method in the matching `rest_*.rs` or `graphql.rs`, a message variant in `state.rs`, a handler in `update/github_*.rs`, and render it in the screen module. `Load<T>` keeps async states consistent.
 - **New screens**: add a `Route` variant, a state struct, `Message` mapping, `update_*` handler, `ui/<screen>.rs` with `pub fn view(app) -> El<'_>`, and one arm in `shell::screen`.

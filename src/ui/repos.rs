@@ -5,7 +5,7 @@ use crate::github::types::Repo;
 use crate::message::Message;
 use crate::state::{CommandId, Load, RepoSort, ReposMsg, RepoTab};
 use crate::ui::common::*;
-use crate::ui::style::{BadgeKind, ButtonKind};
+use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::util::{format_number, parse_iso, relative_time_now};
 use iced::widget::text::Wrapping;
 use iced::widget::{container, row, Column, Row};
@@ -58,20 +58,27 @@ pub fn view(app: &App) -> El<'_> {
         RepoTab::Recent => recent_panel(app),
     };
 
-    let head = row![h1(c, "Repositories")]
-        .extend(actions)
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-    Column::new()
-        .spacing(0)
-        .push(container(head).padding([18, 22]).width(Length::Fill))
-        .push(container(tabs_row).padding([0, 22]).width(Length::Fill))
-        .push(gap(0.0, 14.0))
-        .push(scroll(c, container(body).padding([0, 22]).padding(iced::Padding { bottom: 22.0, ..iced::Padding::ZERO }).width(Length::Fill)))
+    let cc = *c;
+    let titles = Column::new()
+        .spacing(4)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .push(h1(c, "Repositories"))
+        .push(text("Browse your repositories, starred projects, and recent visits.".to_string()).size(13).color(c.text_secondary));
+    let head = row![titles]
+        .extend(actions)
+        .spacing(12)
+        .align_y(Alignment::End);
+
+    let col = Column::new()
+        .spacing(0)
+        .push(container(head).padding(iced::Padding { top: 22.0, right: 24.0, bottom: 16.0, left: 24.0 }).width(Length::Fill))
+        .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
+        .push(container(tabs_row).padding(iced::Padding { top: 12.0, right: 24.0, bottom: 6.0, left: 24.0 }).width(Length::Fill))
+        .push(gap(0.0, 10.0))
+        .push(scroll(c, container(body).padding(iced::Padding { top: 0.0, right: 24.0, bottom: 24.0, left: 24.0 }).width(Length::Fill)))
+        .width(Length::Fill)
+        .height(Length::Fill);
+    container(col).width(Length::Fill).height(Length::Fill).style(move |_t| style::app_bg(&cc)).into()
 }
 
 fn matches_filter(app: &App, repo: &Repo) -> bool {
