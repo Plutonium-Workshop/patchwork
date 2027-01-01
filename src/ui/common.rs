@@ -46,6 +46,28 @@ pub fn brand_logo<'a>(size: f32) -> El<'a> {
         .into()
 }
 
+/// Horizontal Patchwork wordmark cropped from the website artwork (1407x255, transparent).
+/// `dark` selects the art for dark backgrounds (soft white + mint); otherwise the art for
+/// light backgrounds is used.
+const WORDMARK_LIGHT: &[u8] = include_bytes!("../../assets/wordmark-light.png");
+const WORDMARK_DARK: &[u8] = include_bytes!("../../assets/wordmark-dark.png");
+const WORDMARK_RATIO: f32 = 255.0 / 1407.0;
+
+pub fn wordmark<'a>(dark: bool, width: f32) -> El<'a> {
+    static LIGHT: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
+    static DARK: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
+    let handle = if dark {
+        LIGHT.get_or_init(|| iced::widget::image::Handle::from_bytes(WORDMARK_LIGHT)).clone()
+    } else {
+        DARK.get_or_init(|| iced::widget::image::Handle::from_bytes(WORDMARK_DARK)).clone()
+    };
+    iced::widget::image(handle)
+        .width(width)
+        .height(width * WORDMARK_RATIO)
+        .content_fit(iced::ContentFit::Contain)
+        .into()
+}
+
 static UI_TICK: AtomicU64 = AtomicU64::new(0);
 
 // Visibility (0..=1) of the modal and command palette overlays for the current frame.

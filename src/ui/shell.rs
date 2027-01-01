@@ -182,22 +182,16 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
     let width = app.settings.sidebar_width.clamp(180.0, 420.0);
 
     let mut nav = Column::new().spacing(2).padding(10).width(Length::Fill);
+    // Keep the sidebar short: primary screens stay visible, and secondary screens remain
+    // reachable from the header, Profile, Settings or the command palette.
+    nav = nav.push(nav_item(app, "Home", "home", Route::Dashboard, None));
     nav = nav.push(sidebar_label(c, "GitHub"));
-    nav = nav.push(nav_item(app, "Dashboard", "home", Route::Dashboard, None));
-    nav = nav.push(nav_item(app, "Activity", "activity", Route::Activity, None));
-    nav = nav.push(nav_item(app, "Notifications", "bell", Route::Notifications, Some(app.unread_notifications)));
-    nav = nav.push(nav_item(app, "Search", "search", Route::Search, None));
     nav = nav.push(nav_item(app, "Repositories", "repo", Route::Repositories, None));
     nav = nav.push(nav_item(app, "Templates", "archive", Route::Templates, None));
     nav = nav.push(nav_item(app, "Issues", "issue", Route::Issues, None));
     nav = nav.push(nav_item(app, "Pull requests", "pr", Route::Pulls, None));
     nav = nav.push(nav_item(app, "Actions", "workflow", Route::Actions, None));
-    nav = nav.push(nav_item(app, "Gists", "book", Route::Gists, None));
-    nav = nav.push(nav_item(app, "Organizations", "building", Route::Organizations, None));
-    if app.signed_in() {
-        let login = app.login_name();
-        nav = nav.push(nav_item(app, "Profile", "user", Route::Profile { login }, None));
-    }
+    nav = nav.push(nav_item(app, "Notifications", "bell", Route::Notifications, Some(app.unread_notifications)));
 
     nav = nav.push(common::gap(0.0, 10.0));
     nav = nav.push(sidebar_label(c, "Local"));
@@ -213,12 +207,15 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
     nav = nav.push(nav_item(app, "Branches", "branch", Route::Branches, None));
     nav = nav.push(nav_item(app, "Stashes", "layers", Route::Stashes, None));
     nav = nav.push(nav_item(app, "History", "merge", Route::History, None));
-    nav = nav.push(nav_item(app, "Command history", "clock", Route::GitHistory, None));
     nav = nav.push(nav_item(app, "Compare", "git", Route::Compare, None));
+
+    nav = nav.push(common::gap(0.0, 10.0));
+    nav = nav.push(sidebar_label(c, "Tools"));
     nav = nav.push(nav_item(app, "Workspace", "folder", Route::Workspace, None));
+    nav = nav.push(nav_item(app, "Editor", "edit", Route::Editor, None));
     nav = nav.push(nav_item(app, "Terminal", "terminal", Route::Terminal, None));
     nav = nav.push(nav_item(app, "Ports & tunnels", "globe", Route::Ports, None));
-    nav = nav.push(nav_item(app, "Editor", "edit", Route::Editor, None));
+    nav = nav.push(nav_item(app, "Command history", "clock", Route::GitHistory, None));
 
     nav = nav.push(common::gap(0.0, 10.0));
     nav = nav.push(sidebar_label(c, "Cloudflare"));

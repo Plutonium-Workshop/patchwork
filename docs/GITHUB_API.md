@@ -84,7 +84,7 @@ GraphQL errors are converted to `ApiError` with the first GraphQL error message;
 
 ## 4. Genuine API limitations
 
-1. **Trending repositories:** GitHub has no official trending API. The Dashboard "Trending" list is produced with the Search API: repositories created recently, sorted by stars. It is labelled as trending from Search, not a scraped trending page.
+1. **Trending repositories:** GitHub has no official trending API. The landing-page Dashboard does not show trending; Repositories → Explore uses the repository Search API with your explicit query and labels it as search.
 2. **Blame:** GitHub does not expose web blame through REST or GraphQL. Blame exists in Patchwork only for local repositories via `git blame` (History screen).
 3. **Wikis:** GitHub has no REST or GraphQL API to read or edit wiki pages. Only the repository `has_wiki` flag is shown and editable. Wiki page editing is BLOCKED, not faked.
 4. **Notification delivery:** user notification inboxes have no webhook or streaming API. Patchwork polls `/notifications` (interval set in Settings → Notifications) while signed in, keeps the last unread IDs in the `alerts` table, and raises a Windows toast for new unread IDs.

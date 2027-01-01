@@ -76,6 +76,7 @@ cargo run --quiet --example mkicon
 
 - **v0.1.5:** not viewed on screen in this session. The branch manager, stash manager, release assets/generated notes, templates, Git command history, Cloudflare manager, clone progress dialog, recent-repository recovery and commit search compile and their logic is covered by the unit tests above. Live GitHub and Cloudflare API calls for these features were not executed in this session; follow the checklist below on a test account.
 - **v0.1.6:** the sign-in screen was redesigned as a quiet full-window canvas with the Patchwork wordmark, a compact method picker and no in-app header or status bar, matching the website. It compiles and all 131 unit tests pass, but the refreshed screen was **not viewed on screen** in this session; check it in both dark and light themes, with saved accounts, error banners and the OAuth device-code state.
+- **v0.1.7:** the Dashboard is now a minimal website-style landing page with the large wordmark and three section buttons, and the sidebar is condensed into Home, GitHub, Local, Tools and Cloudflare groups. It compiles and all 131 unit tests pass, but the new Dashboard and sidebar were **not viewed on screen** in this session; check Home in dark and light themes, all three buttons (Local, Repositories, Cloudflare), the removed sidebar duplicates and access to them from Profile, the header search box, the account chip and the command palette.
 
 - `cargo build` succeeds and produces `target\debug\patchwork.exe`.
 - The v0.1.4 release script ran on 2027-01-01: all 72 unit tests passed, it built `dist\Patchwork-Setup-0.1.4.exe` (10,815,567 bytes, SHA-256 `b0bb01a51bebf161c8da31319f081b061cbdc560e434d915a49a71fb7e69adce`), pushed commit `093981d` and tag `v0.1.4`, and published https://github.com/Plutonium-Workshop/patchwork/releases/tag/v0.1.4 with the installer asset.
@@ -114,9 +115,13 @@ cargo run --quiet --example mkicon
 Run these steps on a Windows 10 1809+/Windows 11 machine with Git for Windows in `PATH`.
 
 1. **Authentication.** Sign in with a personal access token (create one with the scopes
-   listed in `docs/GITHUB_API.md`), then confirm the dashboard loads. Sign out, then test
-   the OAuth device flow with a real OAuth app client ID. Check that the token is stored
-   in Windows Credential Manager and never shown in the UI or logs.
+   listed in `docs/GITHUB_API.md`), then confirm the Dashboard landing page appears with
+   **Continue locally**, **Continue with GitHub** and **Continue with Cloudflare**, and
+   that each button opens its section (Local, Repositories, Cloudflare). Check the
+   condensed sidebar and that Activity opens from Profile, Search from the header box,
+   Profile from the account chip, and Gists and Organizations from the command palette.
+   Sign out, then test the OAuth device flow with a real OAuth app client ID. Check that
+   the token is stored in Windows Credential Manager and never shown in the UI or logs.
 2. **Accounts.** Add a second account, switch between accounts, confirm account-scoped
    views reset cleanly, and confirm account removal deletes the saved credential.
 3. **Rate limit and permission failures.** Use a token with limited scopes and try a

@@ -750,62 +750,7 @@ pub struct UpdateInfo {
     pub asset_name: Option<String>,
 }
 
-// ---------- Dashboard & repos ----------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum FeedFilter {
-    #[default]
-    All,
-    Pushes,
-    PullRequests,
-    Issues,
-    Stars,
-}
-
-impl FeedFilter {
-    pub const ALL: [FeedFilter; 5] = [FeedFilter::All, FeedFilter::Pushes, FeedFilter::PullRequests, FeedFilter::Issues, FeedFilter::Stars];
-    pub fn label(self) -> &'static str {
-        match self {
-            FeedFilter::All => "All activity",
-            FeedFilter::Pushes => "Pushes",
-            FeedFilter::PullRequests => "Pull requests",
-            FeedFilter::Issues => "Issues",
-            FeedFilter::Stars => "Stars",
-        }
-    }
-    pub fn matches(self, event_type: &str) -> bool {
-        match self {
-            FeedFilter::All => true,
-            FeedFilter::Pushes => event_type == "PushEvent",
-            FeedFilter::PullRequests => event_type.starts_with("PullRequest"),
-            FeedFilter::Issues => event_type.starts_with("Issues") || event_type == "IssueCommentEvent",
-            FeedFilter::Stars => event_type == "WatchEvent" || event_type == "ForkEvent",
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct DashboardState {
-    pub events: Load<Vec<Event>>,
-    pub pinned: Load<Vec<PinnedRepo>>,
-    pub contributions: Load<ContributionCalendar>,
-    pub recent: Vec<RecentRepo>,
-    pub trending: Load<Vec<Repo>>,
-    pub feed_filter: FeedFilter,
-    pub loaded_for: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub enum DashboardMsg {
-    Refresh,
-    EventsLoaded(Result<Vec<Event>, String>),
-    PinnedLoaded(Result<Vec<PinnedRepo>, String>),
-    ContributionsLoaded(Result<ContributionCalendar, String>),
-    TrendingLoaded(Result<Vec<Repo>, String>),
-    SetFilter(FeedFilter),
-    OpenEventRepo(String),
-    DismissRecent(String),
-}
+// ---------- Repos ----------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RepoTab {

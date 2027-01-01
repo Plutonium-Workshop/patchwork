@@ -47,7 +47,7 @@ src/
 ├── update/              Update logic (the Elm "update" half)
 │   ├── mod.rs           Tick scheduler, shortcuts, palette, command dispatch, window events, run_blocking
 │   ├── auth.rs          Sign-in/out, device polling, account switching, scope refresh
-│   ├── github_a.rs      Dashboard, repositories, remote repo, issue overlay, pull overlay
+│   ├── github_a.rs      Repositories, remote repo, issue overlay, pull overlay
 │   ├── github_b.rs      Global issues/pulls (incl. closed/merged/draft filters), Actions, notifications, search, social, activity, updater
 │   ├── local.rs         Local Git, History (search/filters), Compare, Workspace, Git command history state updates
 │   ├── editor.rs        Terminal sessions UI events, integrated editor
@@ -86,7 +86,7 @@ src/
 
 ## 3. State and navigation
 
-- `App` (`src/app.rs`) owns settings, database handle, account list and active token, a `GitHub` client, navigation (`Route`, `route_history`), overlays (`issue_view`, `pull_view`, `Modal`), palette, toasts, and one state struct per screen (`DashboardState`, `ReposState`, `RemoteRepoState`, …).
+- `App` (`src/app.rs`) owns settings, database handle, account list and active token, a `GitHub` client, navigation (`Route`, `route_history`), overlays (`issue_view`, `pull_view`, `Modal`), palette, toasts, a recently visited repository list (`recent_repos`) and one state struct per screen (`ReposState`, `RemoteRepoState`, …).
 - `Route` covers Dashboard, Activity, Notifications, Search, Repositories, RemoteRepo{owner,name}, Templates, Issues, Pulls, Actions, Gists, Organizations, Profile{login}, Local, Branches, Stashes, History, GitHistory, Compare, Cloudflare, Workspace, Terminal, Editor, Settings. Routes serialise to a string so the last route can be restored on start-up (`restore_route`).
 - Async data is wrapped in `Load<T>` (`Idle | Loading | Ready(T) | Failed(String)`), which every screen renders uniformly (loading row, error block, empty state, or content).
 - Overlays are composed in `ui::shell::view` with Iced's `stack`: base screen → modal → palette → toasts. Issue detail and PR detail are full-window panels dispatched by `issues::overlay` / `pulls::overlay`; the remote file viewer/commit detail is stacked over the repository screen by `remote::overlay`.

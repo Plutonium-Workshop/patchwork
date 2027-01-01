@@ -268,7 +268,7 @@ fn explore_panel(app: &App) -> El<'_> {
 
 fn recent_panel(app: &App) -> El<'_> {
     let c = &app.colors;
-    if app.dashboard.recent.is_empty() {
+    if app.recent_repos.is_empty() {
         return empty(
             c,
             "clock",
@@ -277,7 +277,7 @@ fn recent_panel(app: &App) -> El<'_> {
         );
     }
     let mut col = Column::new().spacing(10).width(Length::Fill);
-    for recent in &app.dashboard.recent {
+    for recent in &app.recent_repos {
         let open = Message::Repos(ReposMsg::OpenRepo {
             owner: recent.owner.clone(),
             name: recent.name.clone(),

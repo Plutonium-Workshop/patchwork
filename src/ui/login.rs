@@ -12,31 +12,10 @@ use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::util;
 use iced::widget::{button, container, scrollable, text_input, Column, Row, Space};
 use iced::{Alignment, Background, Border, Color, Font, Length, Padding, Shadow};
-use std::sync::OnceLock;
 
-const WORDMARK_LIGHT: &[u8] = include_bytes!("../../assets/wordmark-light.png");
-const WORDMARK_DARK: &[u8] = include_bytes!("../../assets/wordmark-dark.png");
-const WORDMARK_RATIO: f32 = 255.0 / 1407.0;
 const FORM_WIDTH: f32 = 380.0;
 
 const SEMIBOLD: Font = Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT };
-
-/// Brand wordmark cropped from the website artwork. `dark` picks the art for dark
-/// backgrounds (soft white + mint); otherwise the art for light backgrounds is used.
-fn wordmark<'a>(dark: bool, width: f32) -> El<'a> {
-    static LIGHT: OnceLock<iced::widget::image::Handle> = OnceLock::new();
-    static DARK: OnceLock<iced::widget::image::Handle> = OnceLock::new();
-    let handle = if dark {
-        LIGHT.get_or_init(|| iced::widget::image::Handle::from_bytes(WORDMARK_LIGHT)).clone()
-    } else {
-        DARK.get_or_init(|| iced::widget::image::Handle::from_bytes(WORDMARK_DARK)).clone()
-    };
-    iced::widget::image(handle)
-        .width(width)
-        .height(width * WORDMARK_RATIO)
-        .content_fit(iced::ContentFit::Contain)
-        .into()
-}
 
 pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;

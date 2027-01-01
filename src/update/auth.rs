@@ -283,16 +283,15 @@ impl App {
         self.save_settings();
         self.toast_success(format!("Signed in as @{}.", acc.login));
         let nav = self.navigate(Route::Dashboard);
-        let refresh = self.update_dashboard(DashboardMsg::Refresh);
         let avatar = match self.active_account.clone() {
             Some(a) => self.ensure_avatar(&a.avatar_url),
             None => Task::none(),
         };
-        Task::batch(vec![nav, refresh, avatar])
+        Task::batch(vec![nav, avatar])
     }
 
     fn reset_account_scoped_state(&mut self) {
-        self.dashboard = DashboardState { recent: self.db.recent_list(12), ..Default::default() };
+        self.recent_repos = self.db.recent_list(12);
         self.repos.loaded_mine = false;
         self.repos.loaded_starred = false;
         self.repos.mine = Load::Idle;

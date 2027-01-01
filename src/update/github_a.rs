@@ -1,4 +1,4 @@
-//! Update handlers: dashboard, repository list, remote repository browser, issue detail overlay
+//! Update handlers: repository list, remote repository browser, issue detail overlay
 //! and pull request detail overlay.
 
 use crate::app::App;
@@ -88,100 +88,6 @@ async fn fetch_remote_file(gh: crate::github::GitHub, owner: String, repo: Strin
 }
 
 impl App {
-    // =====================================================================
-    // Dashboard
-    // =====================================================================
-
-    pub(crate) fn update_dashboard(&mut self, msg: DashboardMsg) -> Task<Message> {
-        match msg {
-            DashboardMsg::Refresh => {
-                if !self.signed_in() {
-                    return Task::none();
-                }
-                let login = self.login_name();
-                self.dashboard.loaded_for = Some(login.clone());
-                self.dashboard.recent = self.db.recent_list(12);
-                if self.dashboard.events.ready().is_none() {
-                    self.dashboard.events = Load::Loading;
-                }
-                if self.dashboard.pinned.ready().is_none() {
-                    self.dashboard.pinned = Load::Loading;
-                }
-                if self.dashboard.contributions.ready().is_none() {
-                    self.dashboard.contributions = Load::Loading;
-                }
-                if self.dashboard.trending.ready().is_none() {
-                    self.dashboard.trending = Load::Loading;
-                }
-                let gh = self.github.clone();
-                let gh2 = gh.clone();
-                let gh3 = gh.clone();
-                let gh4 = gh.clone();
-                let l1 = login.clone();
-                let l2 = login.clone();
-                let l3 = login.clone();
-                let since = (chrono::Utc::now() - chrono::Duration::days(30)).format("%Y-%m-%d").to_string();
-                Task::batch(vec![
-                    Task::perform(
-                        async move { gh.received_events(&l1).await.map_err(|e| e.user_message()) },
-                        |r| Message::Dashboard(DashboardMsg::EventsLoaded(r)),
-                    ),
-                    Task::perform(
-                        async move { gh2.pinned_repos(&l2).await.map_err(|e| e.user_message()) },
-                        |r| Message::Dashboard(DashboardMsg::PinnedLoaded(r)),
-                    ),
-                    Task::perform(
-                        async move { gh3.contribution_calendar(&l3).await.map_err(|e| e.user_message()) },
-                        |r| Message::Dashboard(DashboardMsg::ContributionsLoaded(r)),
-                    ),
-                    Task::perform(
-                        async move {
-                            // GitHub has no public trending endpoint; use repository search sorted by stars
-                            // for repositories pushed recently. This is documented in docs/GITHUB_API.md.
-                            let q = format!("pushed:>{since} stars:>50");
-                            gh4.search_repos(&q, Some("stars"), 1).await.map(|(_, items)| items).map_err(|e| e.user_message())
-                        },
-                        |r| Message::Dashboard(DashboardMsg::TrendingLoaded(r)),
-                    ),
-                ])
-            }
-            DashboardMsg::EventsLoaded(r) => {
-                self.dashboard.events = Load::from_result(r);
-                Task::none()
-            }
-            DashboardMsg::PinnedLoaded(r) => {
-                self.dashboard.pinned = Load::from_result(r);
-                Task::none()
-            }
-            DashboardMsg::ContributionsLoaded(r) => {
-                self.dashboard.contributions = Load::from_result(r);
-                Task::none()
-            }
-            DashboardMsg::TrendingLoaded(r) => {
-                self.dashboard.trending = Load::from_result(r);
-                Task::none()
-            }
-            DashboardMsg::SetFilter(f) => {
-                self.dashboard.feed_filter = f;
-                Task::none()
-            }
-            DashboardMsg::OpenEventRepo(full) => {
-                if let Some((owner, name)) = full.split_once('/') {
-                    self.open_remote_repo(owner, name)
-                } else {
-                    Task::none()
-                }
-            }
-            DashboardMsg::DismissRecent(full_name) => {
-                if let Err(e) = self.db.recent_remove(&full_name) {
-                    self.toast_error(e);
-                }
-                self.dashboard.recent = self.db.recent_list(12);
-                Task::none()
-            }
-        }
-    }
-
     // =====================================================================
     // Repository list & explore
     // =====================================================================
@@ -296,7 +202,7 @@ impl App {
             }
             ReposMsg::RecentRemove(full_name) => {
                 let _ = self.db.recent_remove(&full_name);
-                self.dashboard.recent = self.db.recent_list(12);
+                self.recent_repos = self.db.recent_list(12);
                 Task::none()
             }
         }
@@ -388,7 +294,7 @@ impl App {
                             stars: repo.stargazers_count,
                             visited_at: chrono::Utc::now().timestamp(),
                         });
-                        self.dashboard.recent = self.db.recent_list(12);
+                        self.recent_repos = self.db.recent_list(12);
                         self.remote.repo = Load::Ready(repo);
                         let tab = self.remote.tab;
                         let mut tasks = vec![];

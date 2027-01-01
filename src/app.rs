@@ -3,7 +3,7 @@
 
 use crate::auth::{self, Secret};
 use crate::config::Settings;
-use crate::db::{AccountRow, Db};
+use crate::db::{AccountRow, Db, RecentRepo};
 use crate::git::Git;
 use crate::github::GitHub;
 use crate::message::Message;
@@ -55,7 +55,7 @@ pub struct App {
     pub issue_view: Option<IssueViewState>,
     pub pull_view: Option<PullViewState>,
     // Feature state
-    pub dashboard: DashboardState,
+    pub recent_repos: Vec<RecentRepo>,
     pub repos: ReposState,
     pub remote: RemoteRepoState,
     pub issues: IssuesState,
@@ -218,7 +218,7 @@ impl App {
             update: UpdateState::default(),
             issue_view: None,
             pull_view: None,
-            dashboard: DashboardState { recent, ..Default::default() },
+            recent_repos: recent,
             repos: ReposState::default(),
             remote: RemoteRepoState::default(),
             issues: IssuesState::default(),
@@ -471,14 +471,8 @@ impl App {
     /// Triggers the data loads needed when a route becomes visible.
     pub fn apply_route_load(&mut self, route: &Route) -> Task<Message> {
         match route {
-            Route::Dashboard => {
-                self.dashboard.recent = self.db.recent_list(12);
-                if self.signed_in() && self.dashboard.loaded_for.as_deref() != Some(&self.login_name()) {
-                    self.update_dashboard(DashboardMsg::Refresh)
-                } else {
-                    Task::none()
-                }
-            }
+            // The dashboard is the minimal landing page; it needs no GitHub data.
+            Route::Dashboard => Task::none(),
             Route::Repositories => {
                 if self.signed_in() {
                     self.update_repos(ReposMsg::Refresh)
@@ -536,7 +530,7 @@ impl App {
             return self.update_pull(PullMsg::Refresh);
         }
         match self.route.clone() {
-            Route::Dashboard => self.update_dashboard(DashboardMsg::Refresh),
+            Route::Dashboard => Task::none(),
             Route::Repositories => self.update_repos(ReposMsg::Refresh),
             Route::RemoteRepo { owner, name } => self.update_remote(RemoteMsg::Open { owner, name }),
             Route::Issues => self.update_issues(IssuesMsg::Refresh),
@@ -944,7 +938,6 @@ impl App {
             Message::Modal(msg) => self.update_modal(msg),
             Message::Command(cmd) => self.handle_command(cmd),
             Message::Login(msg) => self.update_login(msg),
-            Message::Dashboard(msg) => self.update_dashboard(msg),
             Message::Repos(msg) => self.update_repos(msg),
             Message::Remote(msg) => self.update_remote(msg),
             Message::Issue(msg) => self.update_issue(msg),

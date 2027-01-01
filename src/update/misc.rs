@@ -2004,7 +2004,6 @@ impl App {
                 match result {
                     Ok(n) => {
                         self.toast_success(format!("Cleared {n} cached API response(s)."));
-                        self.dashboard.loaded_for = None;
                     }
                     Err(e) => self.toast_error(e),
                 }

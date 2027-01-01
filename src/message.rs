@@ -30,7 +30,6 @@ pub enum Message {
     Modal(ModalMsg),
     Command(CommandId),
     Login(LoginMsg),
-    Dashboard(DashboardMsg),
     Repos(ReposMsg),
     Remote(RemoteMsg),
     Issue(IssueMsg),

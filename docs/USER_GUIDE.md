@@ -31,7 +31,7 @@ Patchwork starts with the **Sign in** screen: a quiet full-window canvas with th
 - Below the native title bar, the in-app header shows the Patchwork brand mark, the **back** button (shown when there is history), the global GitHub search box (Enter searches), **Commands**, the **?** help button (opens Settings → Shortcuts), the **notification bell** with unread count and the account chip with your GitHub avatar.
 - Loading indicators, input focus borders and hover states give the interface a more fluid feel. Screen changes and lists keep the same layout, so nothing moves unexpectedly.
 - Opening and closing things uses short, subtle motion: the command palette and dialogs ease down a few pixels while their dimmed backdrop fades in (and reverse while closing), a new screen fades in briefly, toasts rise into place, and an expanded output panel fades in. These transitions run at 30 fps only while they are moving.
-- The sidebar groups **GitHub** screens and **Local** screens. Use the sidebar button at the bottom or `Ctrl+B` to show or hide it. The sidebar width comes from Settings → Layout.
+- The sidebar starts with **Home** and then groups the main screens: **GitHub** (Repositories, Templates, Issues, Pull requests, Actions, Notifications), **Local** (Local changes, Branches, Stashes, History, Compare), **Tools** (Workspace, Editor, Terminal, Ports & tunnels, Command history) and **Cloudflare**. Activity opens from Profile, Search from the header search box, Profile from the account chip, and Gists and Organizations from the command palette (`Ctrl+K`). Use the sidebar button at the bottom or `Ctrl+B` to show or hide the sidebar. The sidebar width comes from Settings → Layout.
 - The status bar at the bottom shows: current local repository, branch, changed-file count, ahead/behind, GitHub API remaining/limit (from response headers), active theme and accent, and the version.
 
 ## 3. Keyboard shortcuts
@@ -92,15 +92,17 @@ Press `Ctrl+K` or click **Commands**. The palette searches in one list:
 
 Type to filter (fuzzy match, prefix matches rank higher). `Enter` runs the highlighted command.
 
-## 5. Dashboard
+## 5. Dashboard (Home)
 
-- **Refresh** reloads the feed. Tabs filter the event feed: **All**, **Pushes**, **Pull requests**, **Issues**, **Stars**.
-- **Activity feed:** your received GitHub events, with actor, summary, repository link and relative time. Click a repository to open it.
-- **Contributions:** contribution calendar from GitHub GraphQL with day intensity colours and totals. If the GraphQL request fails, an error box explains the failure instead of showing zeros.
-- **Pinned repositories:** your GraphQL pinned repos with their full `owner/name`; click one to open it. If the pinned repositories request fails, an error box is shown and the popular repositories fallback is used.
-- **Recently visited:** repositories you opened before; remove them individually.
-- **Trending:** recently created, star-rich repositories from the Search API (GitHub has no official trending API).
-- **Notifications summary:** unread count with a link to Notifications.
+The Dashboard is a quiet landing page in the style of the Patchwork website: a solid canvas (pure black in dark themes), the large Patchwork wordmark and three buttons.
+
+| Button | Opens |
+|---|---|
+| **Continue locally** | Local Git (Local changes, or the Local repository list when no repository is open) |
+| **Continue with GitHub** | Repositories (the main GitHub tab) |
+| **Continue with Cloudflare** | Cloudflare manager |
+
+The earlier GitHub dashboard panels (activity feed, pinned repositories, contribution calendar, trending repositories, recently visited repositories and notifications summary) are no longer shown on the Dashboard. Contributions and pinned repositories remain in Profile, Activity opens from Profile, and Notifications open from the bell or the sidebar.
 
 ## 6. Repositories
 
@@ -211,13 +213,15 @@ New pull request dialog: title, body, head branch, base branch (pickers when bra
 
 ## 12. Gists, Organisations and Profile
 
+Open Gists and Organizations from the command palette (`Ctrl+K`). Open your own Profile from the account chip in the header.
+
 - **Gists:** list with description, Public/Secret badge, starred state, files, comments and update time. Detail view shows per-file panels (language, size, **Raw** link), **Star/Unstar**, **Edit**, **Open on GitHub**, **Delete** (confirmation), comment list and comment box. **New gist** creates a gist with any number of files.
 - **Organisations:** select an organisation to load its members, teams (privacy, permission, counts) and repositories. Click a repository to open it; click a member to open their profile.
 - **Profile:** real GitHub avatar (downloaded once and cached in memory; initials are shown while it loads or if the download fails), name, login, bio, company, location, links, join date, counts. If the user has a profile README (the public `{login}/{login}` repository), it is shown on the **Overview** tab and rendered as full Markdown. **Follow**/**Unfollow** calls the API (needs `user:follow` when following other users). Tabs: Overview (pinned or popular repositories, contribution calendar; a failed pinned or contribution request shows an error box), Repositories, Followers, Following. **Activity** opens your activity view.
 
 ## 13. Activity
 
-Unified view with four sections:
+Open Activity from the **Activity** button on your Profile (or from the command palette). Unified view with four sections:
 
 - **Recent local commits** from the active workspace, with **Open** (opens local history at that commit) and a link to Workspace.
 - **GitHub events** (received events with summary and repository link).
@@ -232,7 +236,7 @@ With no repository open, the Local screen offers **Add existing repository** (fo
 
 ### Repository header
 
-Back button (returns to the Local repository list), **All repositories** button (also returns to the list, as does clicking **Local** in the sidebar while a repository is open), repository name, branch/detached/unpublished badges, repository switcher, path, and actions: **Fetch**, **Pull**, **Push**, **Publish branch** (when no upstream), **Force push** (with confirmation, uses `--force-with-lease`), **Refresh**, **Explorer**, **Editor**, **Terminal**, **History**, **Compare**, **GitHub** (opens the repository screen), **Browser**. Banners show results, fetch summaries, and in-progress operations with **Abort**/**Continue** for merge and rebase. Git commands run hidden in the background; results and errors show inside Patchwork, so no console window opens.
+Back button (returns to the Local repository list), **All repositories** button (also returns to the list, as does clicking **Local changes** in the sidebar while a repository is open), repository name, branch/detached/unpublished badges, repository switcher, path, and actions: **Fetch**, **Pull**, **Push**, **Publish branch** (when no upstream), **Force push** (with confirmation, uses `--force-with-lease`), **Refresh**, **Explorer**, **Editor**, **Terminal**, **History**, **Compare**, **GitHub** (opens the repository screen), **Browser**. Banners show results, fetch summaries, and in-progress operations with **Abort**/**Continue** for merge and rebase. Git commands run hidden in the background; results and errors show inside Patchwork, so no console window opens.
 
 ### Tabs
 
@@ -355,7 +359,7 @@ Open **Stashes** in the sidebar (or `Ctrl+Shift+3`).
 
 ## 27. Git command history
 
-Open **Command history** under Local (or search the palette). Every Git operation performed through Patchwork records its command name, redacted invocation, safe arguments, repository name and path, timestamp, success/failed state and output. Tokens, URL credentials, query secrets and sensitive argument values are redacted before saving. Search by command, repository, path or output, filter **All** / **Succeeded** / **Failed**, select a row to inspect and copy its output, refresh, or **Clear history** (confirmation). The history is stored locally in `patchwork.db` and never sent anywhere.
+Open **Command history** under Tools (or search the palette). Every Git operation performed through Patchwork records its command name, redacted invocation, safe arguments, repository name and path, timestamp, success/failed state and output. Tokens, URL credentials, query secrets and sensitive argument values are redacted before saving. Search by command, repository, path or output, filter **All** / **Succeeded** / **Failed**, select a row to inspect and copy its output, refresh, or **Clear history** (confirmation). The history is stored locally in `patchwork.db` and never sent anywhere.
 
 ## 28. Repository templates
 
@@ -392,7 +396,7 @@ These are real limits of GitHub's platform or of the current code. See [IMPLEMEN
 - **Remote quick edit** is single-line and therefore lossy for multi-line files. Edit the repository locally for real multi-line changes.
 - **Inline PR review comments** can anchor only to added lines, among the first 16 listed added lines per file.
 - **Issues/PR templates:** templates are read through the REST contents API.
-- **Trending** uses the Search API because GitHub has no trending API.
+- **Trending** has no official GitHub API; the landing-page Dashboard does not show it, and Repositories → Explore uses the repository Search API with your explicit query.
 - **Blame** runs locally with `git blame`; the GitHub web blame view has no API.
 - **Wiki content** cannot be edited or read as pages through a supported API.
 - **Packages and Codespaces** have REST client methods but no screen.
