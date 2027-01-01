@@ -217,7 +217,7 @@ With no repository open, the Local screen offers **Add existing repository** (fo
 
 ### Repository header
 
-Back button, repository name, branch/detached/unpublished badges, repository switcher, path, and actions: **Fetch**, **Pull**, **Push**, **Publish branch** (when no upstream), **Force push** (with confirmation, uses `--force-with-lease`), **Refresh**, **Explorer**, **Editor**, **Terminal**, **History**, **Compare**, **GitHub** (opens the repository screen), **Browser**. Banners show results, fetch summaries, and in-progress operations with **Abort**/**Continue** for merge and rebase.
+Back button, repository name, branch/detached/unpublished badges, repository switcher, path, and actions: **Fetch**, **Pull**, **Push**, **Publish branch** (when no upstream), **Force push** (with confirmation, uses `--force-with-lease`), **Refresh**, **Explorer**, **Editor**, **Terminal**, **History**, **Compare**, **GitHub** (opens the repository screen), **Browser**. Banners show results, fetch summaries, and in-progress operations with **Abort**/**Continue** for merge and rebase. Git commands run hidden in the background; results and errors show inside Patchwork, so no console window opens.
 
 ### Tabs
 

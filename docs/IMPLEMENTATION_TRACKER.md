@@ -17,19 +17,19 @@ Central, honest status of every feature area in the product specification.
 
 | Check | Result |
 |---|---|
-| `cargo build` (GNU toolchain, rust-lld, bundled SQLite) | Passed after the final edits. Debug binary at `target/debug/patchwork.exe`; release binary at `target/release/patchwork.exe` (37,761,024 bytes). |
+| `cargo build` (GNU toolchain, rust-lld, bundled SQLite) | Passed after the final edits. Debug binary at `target/debug/patchwork.exe`; release binary at `target/release/patchwork.exe` (37,761,024 bytes for the 0.1.0 installer; rebuilt after the hidden-Git change: 37,762,048 bytes). |
 | `scripts/make-icon.ps1` | Passed; ran `examples/mkicon.rs` and wrote `assets/logo-mark.png`, `assets/icon-256.png`, `assets/icon.ico`. |
 | `cargo test` | **52 passed, 0 failed** (unit tests; see [TESTING.md](TESTING.md) for the exact list). |
+| Git console windows | Every Git process is built by `git::git_command()` with Windows `CREATE_NO_WINDOW` and the non-interactive environment; all 52 unit tests run real Git commands through it and pass, and the release binary rebuilt cleanly. A GUI-subsystem test binary calling `Git::fetch` on this repository succeeded while a window watcher (25 ms poll for 15 s) saw no console window; the full app was not restarted for a live check because an earlier instance was still open. |
 | Debug launch | Process started, window `Responding = True`, `stderr` log empty throughout the run. A saved signed-in account was active. |
 | On-screen checks | **Partial.** Viewed: Settings (Appearance), Ports & tunnels, Repositories, Local changes, History, command palette, New repository modal, header and sidebar. Ports & tunnels showed 28 real TCP listeners; a `python -m http.server 8000` preset started from the screen was matched to `:8000`, streamed output, and **Stop** closed the port; palette and modal opened and closed cleanly with closing snapshots cleared; History split panes rendered with the local repository open. Mid-animation frames were not captured. Other screens were not inspected. |
 | Live GitHub account | **Partial.** The signed-in debug session loaded the live repository list, account avatar and rate-limit counts. Write actions and other API flows were not executed live. |
 | Installer build | Inno Setup 6.7.3 installed per-user (`%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe`); `scripts/package.ps1 -SkipBuild` compiled `installer/patchwork.iss` into `dist/Patchwork-Setup-0.1.0.exe` (10,638,379 bytes). |
-| Installer test | Silent per-user install into a temp folder exited 0 and placed `patchwork.exe` (same 37,761,024 bytes as the release binary), `LICENSE`, `README.md`, `icon.ico` and `unins000.exe` there, with uninstall entry `Patchwork 0.1.0` and the `patchwork://` command pointing at the installed exe. The installed app started and responded; the uninstaller exited 0 and removed the folder, uninstall entry and `patchwork://` keys. |
-
-| Landing page (`index.html`) | HTML and JavaScript syntax checked; not opened in a browser. |
+| Installer test | Silent per-user install into a temp folder exited 0 and placed `patchwork.exe` (37,761,024 bytes, the 0.1.0 release binary at the time of that test), `LICENSE`, `README.md`, `icon.ico` and `unins000.exe` there, with uninstall entry `Patchwork 0.1.0` and the `patchwork://` command pointing at the installed exe. The installed app started and responded; the uninstaller exited 0 and removed the folder, uninstall entry and `patchwork://` keys. |
+| Landing page (`index.html`) | Viewed in Chromium at 1281×720: the big brandmark loads, only Download and Source are visible, no overflow, Download resolved to the latest release installer, Source links to the repository, console empty. At 390×780 the layout was measured: brandmark 343 px wide, both buttons centered on one row, no overflow. |
 | Icon assets | `assets/logo-mark.png`, `assets/icon-256.png` and `assets/icon.ico` generated from `assets/brandmark/pwblacklogo.png` by `examples/mkicon.rs`; `icon-256.png` inspected, in-app header not viewed on screen. |
 
-Nothing that depends on live GitHub is marked VERIFIED.
+GitHub feature screens are not marked VERIFIED against a live account; the landing page row covers only page rendering and reading the latest installer link from the public releases API.
 
 ---
 
@@ -185,7 +185,7 @@ Nothing that depends on live GitHub is marked VERIFIED.
 
 ## 12. Local Git (GitHub Desktop scope)
 
-All local Git operations run the real `git` executable (`PATCHWORK_GIT` env var overrides the `git` found in PATH) against real repositories. Core flows are covered by unit tests that create temporary repositories and run actual Git commands.
+All local Git operations run the real `git` executable (`PATCHWORK_GIT` env var overrides the `git` found in PATH) against real repositories. Core flows are covered by unit tests that create temporary repositories and run actual Git commands. Every Git process is built by `git::git_command()` with Windows' `CREATE_NO_WINDOW` flag and a non-interactive environment, so fetch, pull, push and the other Git operations never open a console window; their output is captured and shown inside Patchwork.
 
 | Feature | Status | Implementation | Integration | Permissions | Limitations | Test results |
 |---|---|---|---|---|---|---|
@@ -198,7 +198,7 @@ All local Git operations run the real `git` executable (`PATCHWORK_GIT` env var 
 | Branches: create, switch, rename, delete, publish, merge | VERIFIED (create/switch/rename/delete/merge) / IMPLEMENTED (publish, switch remote) | `src/git.rs`, `src/ui/local.rs`, `Modal::Branch` | `git switch`, `git branch -m/-d/-D`, `git merge`, `git push -u` | n/a | Remote-tracking branches can be merged but not checked out directly (the UI only offers Switch for local branches) | `branches_merge_conflict_and_resolution` |
 | Merge conflicts and resolution | VERIFIED | `src/git.rs` (`unmerged_files`, `resolve_conflict`, `continue_merge`), `src/ui/local.rs` | `git merge`, `git add`, `git commit`, `git merge --abort` | n/a | Conflict resolution in UI is whole-file ours/theirs/mark-resolved; no in-app 3-way hunk editor | `branches_merge_conflict_and_resolution` |
 | Abort / continue merge, rebase | IMPLEMENTED | `src/ui/local.rs` banner actions | `git merge --abort`, `git rebase --continue/--abort`, `git cherry-pick/revert --continue` | n/a | Rebase abort/continue and cherry-pick/revert continue wired in `git.rs`; abort for merge exercised in tests, others not | — |
-| Fetch, pull (merge/rebase/ff-only), push, force push with lease, publish | IMPLEMENTED | `src/update/local.rs`, `src/ui/local.rs` | `git fetch --prune`, `git pull --no-edit [--rebase|--ff-only]`, `git push`, `git push --force-with-lease` | Git credentials | Prompt-based auth disabled; uses Git's configured credential helper | — |
+| Fetch, pull (merge/rebase/ff-only), push, force push with lease, publish | IMPLEMENTED | `src/update/local.rs`, `src/ui/local.rs`; hidden process start in `git::git_command()` (`CREATE_NO_WINDOW`) | `git fetch --prune`, `git pull --no-edit [--rebase|--ff-only]`, `git push`, `git push --force-with-lease` | Git credentials | Prompt-based auth disabled; uses Git's configured credential helper; commands run hidden and report results inside the app (no console window) | — |
 | Stashes | VERIFIED | `git::stash_*`, Local Stashes tab | `git stash push/list/pop/apply/drop`, `git stash show -p` | n/a | — | `stash_tags_and_history` |
 | Tags | VERIFIED | `git::create_tag/delete_tag`, Local Tags tab | `git tag`, `git push --tags` | n/a | — | `stash_tags_and_history` |
 | Remotes | VERIFIED | `git::remotes/add_remote/remove_remote/rename_remote/set_remote_url` | `git remote` | n/a | Adding a remote from the UI has no trigger (prompt action exists in update, no dialog opener in state) | `remotes_and_identity` |
@@ -266,7 +266,7 @@ All local Git operations run the real `git` executable (`PATCHWORK_GIT` env var 
 | Installer script (Inno Setup 6) | VERIFIED (compiled and silently installed/uninstalled in a temp folder) | `installer/patchwork.iss`: installs `patchwork.exe`, LICENSE, README and icon, Start Menu and optional desktop shortcuts carrying the AUMID, registers `patchwork://` under `HKCU`, bundles `assets/icon.ico`. Compiled with Inno Setup 6.7.3 via `scripts/package.ps1 -SkipBuild` into `dist/Patchwork-Setup-0.1.0.exe`; the interactive wizard and Start Menu/desktop shortcuts were not clicked through |
 | User guide, architecture, API notes | IMPLEMENTED | [USER_GUIDE.md](USER_GUIDE.md), [ARCHITECTURE.md](ARCHITECTURE.md), [GITHUB_API.md](GITHUB_API.md) |
 | Licence | VERIFIED | GNU AGPL-3.0 (`LICENSE`, `Cargo.toml` `AGPL-3.0-or-later`). |
-| Landing page (`index.html`) | IMPLEMENTED (not viewed in a browser) | Repository-root `index.html`: describes Patchwork, download button resolves the latest GitHub release of `Plutonium-Workshop/patchwork` through the GitHub API, picks the first `.exe` asset, falls back to the releases page; HTML and JavaScript syntax checked only |
+| Landing page (`index.html`) | VERIFIED (render and installer lookup in Chromium) | Repository-root `index.html`: minimal black page with only the big Patchwork brandmark (`assets/brandmark/pwblack.png`), a **Download** button and a **Source** button. Download resolves the latest GitHub release of `Plutonium-Workshop/patchwork` through the API, prefers the `*-setup.exe` asset, and falls back to the releases page. Viewed in Chromium at 1281×720 (desktop layout and screenshot) and measured at 390×780 (no overflow, buttons on one row) with no console errors; the resolved link was read from the page and the file download itself was not clicked through |
 
 ---
 

@@ -274,9 +274,16 @@ pub fn open_url_fallback(url: &str) -> Result<(), String> {
 pub fn windows_version() -> String {
     let mutex = OnceLock::new();
     let cached = mutex.get_or_init(|| {
-        let out = std::process::Command::new("cmd.exe")
-            .args(["/C", "ver"])
-            .output();
+        // Run without a console window so the query never flashes a terminal.
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.args(["/C", "ver"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let out = cmd.output();
         match out {
             Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
             Err(_) => String::from("Windows"),

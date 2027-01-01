@@ -18,7 +18,8 @@ src/
 ├── util.rs              Paths, time/number formatting, fuzzy matching, opening URLs/paths/Explorer
 ├── auth/mod.rs          OAuth Device Flow, token validation, Windows Credential Manager, Secret wrapper
 ├── db.rs                SQLite (rusqlite bundled): schema, settings, accounts, cache, workspaces, recents, alerts
-├── git.rs               Local Git wrapper over the real `git` CLI: parsing and all local operations
+├── git.rs               Local Git wrapper over the real `git` CLI: parsing and all local operations;
+│                        runs `git` hidden (`CREATE_NO_WINDOW`, non-interactive env), output captured in-app
 ├── github/
 │   ├── mod.rs           HTTP client, auth headers, ETag cache, rate-limit tracking, pagination, ApiError
 │   ├── types.rs         Serde models for GitHub REST/GraphQL payloads (repos, issues, pulls, runs, …)

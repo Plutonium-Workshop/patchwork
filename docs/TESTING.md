@@ -64,7 +64,8 @@ cargo run --quiet --example mkicon
 - `cargo build` succeeds and produces `target\debug\patchwork.exe`.
 - `cargo test` passed 52 of 52 unit tests (40 original tests plus 5 port-manager tests, 5 Markdown renderer tests and 2 animation helper tests).
 - `scripts/make-icon.ps1` ran and regenerated `assets/logo-mark.png`, `assets/icon-256.png` and `assets/icon.ico` from `examples/mkicon.rs`.
-- `index.html` was checked for HTML and JavaScript syntax. It was not opened in a browser.
+- `index.html` was opened in Chromium at 1281×720: the big brandmark loaded, only **Download** and **Source** were visible, the page had no overflow and no console errors, and **Download** resolved to the latest release installer (`Patchwork-Setup-0.1.0.exe`). At a 390×780 viewport the brandmark was 343 px wide, both buttons were centered on one row and the page did not overflow; the download itself was not clicked through.
+- Every Git command now starts through `git::git_command()` with `CREATE_NO_WINDOW` on Windows (and the non-interactive environment), so fetch, pull, push and other Git operations do not open a console window. All 52 unit tests run real Git operations through it and pass. A GUI-subsystem test binary calling `Git::fetch` on this repository completed successfully while a window watcher (25 ms poll for 15 s) saw no console window. The release binary was rebuilt with the change; the full app was not restarted for a live check because an earlier instance was still open.
 - The debug executable was launched with a saved signed-in account and inspected on
   screen. The Repositories screen loaded live GitHub data (repository list, rate-limit
   counts, account avatar), and Settings (Appearance), Ports & tunnels (28 real TCP

@@ -83,7 +83,7 @@ Scopes requested by the Device Flow: `repo read:org gist notifications workflow 
 - [docs/GITHUB_API.md](docs/GITHUB_API.md) — REST/GraphQL usage, scopes, rate limits, genuine API limitations
 - [docs/BUILD.md](docs/BUILD.md) — toolchains, building, testing, packaging and troubleshooting
 - [docs/TESTING.md](docs/TESTING.md) — unit test coverage, what was verified, manual end-to-end checklist
-- [`index.html`](index.html) — landing page for GitHub Pages with a download button that resolves the latest GitHub release of `Plutonium-Workshop/patchwork`
+- [`index.html`](index.html) — minimal landing page for GitHub Pages: the Patchwork brandmark with **Download** and **Source** buttons; Download resolves the latest Windows installer from the GitHub release of `Plutonium-Workshop/patchwork`
 
 ## License
 

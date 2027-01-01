@@ -3,894 +3,124 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Patchwork — GitHub and Git in one native Windows app</title>
-  <meta name="description" content="Patchwork is a native Windows desktop app that combines GitHub and local Git in one workspace: repositories, issues, pull requests, Actions, a terminal, a port manager and more.">
-  <meta name="theme-color" content="#050505">
+  <title>Patchwork</title>
+  <meta name="description" content="Patchwork is a native Windows GitHub client and local Git development platform.">
+  <meta name="theme-color" content="#000000">
   <link rel="icon" type="image/png" href="assets/icon-256.png">
   <style>
     :root {
-      --bg: #050505;
-      --bg-soft: #0b0d0e;
-      --surface: #101314;
-      --surface-2: #15191a;
-      --elevated: #1b2021;
-      --border: #232a2c;
-      --border-strong: #30393b;
+      color-scheme: dark;
+      --bg: #000000;
       --text: #f2f1f1;
-      --text-2: #a9b2b3;
-      --text-3: #768183;
       --mint: #9cd3c0;
-      --mint-strong: #b6e3d4;
-      --mint-soft: rgba(156, 211, 192, 0.12);
-      --mint-line: rgba(156, 211, 192, 0.32);
-      --radius: 12px;
-      --radius-sm: 8px;
-      --maxw: 1120px;
+      --mint-hover: #b6e3d4;
+      --line: #2a3335;
       --font: "Segoe UI", "Inter", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-      --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace;
+      --mark-w: min(780px, 88vw);
     }
 
     * { box-sizing: border-box; }
 
-    html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+    html, body { height: 100%; }
 
     body {
       margin: 0;
+      padding: 24px;
+      min-height: 100vh;
+      min-height: 100svh;
       background: var(--bg);
       color: var(--text);
       font-family: var(--font);
-      font-size: 16px;
-      line-height: 1.55;
-      -webkit-font-smoothing: antialiased;
-      text-rendering: optimizeLegibility;
-    }
-
-    img { max-width: 100%; display: block; }
-
-    a { color: var(--mint); text-decoration: none; }
-    a:hover { color: var(--mint-strong); }
-
-    :focus-visible {
-      outline: 2px solid var(--mint);
-      outline-offset: 2px;
-      border-radius: 6px;
-    }
-
-    .skip-link {
-      position: absolute;
-      left: -9999px;
-      top: 0;
-      background: var(--mint);
-      color: #04100c;
-      padding: 10px 14px;
-      font-weight: 600;
-      z-index: 100;
-      border-radius: 0 0 8px 0;
-    }
-    .skip-link:focus { left: 0; }
-
-    .wrap {
-      width: 100%;
-      max-width: var(--maxw);
-      margin: 0 auto;
-      padding: 0 24px;
-    }
-
-    /* ---------- Navigation ---------- */
-
-    .site-header {
-      position: sticky;
-      top: 0;
-      z-index: 50;
-      background: rgba(5, 5, 5, 0.86);
-      backdrop-filter: blur(10px);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .nav {
       display: flex;
-      align-items: center;
-      gap: 20px;
-      min-height: 64px;
-    }
-
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      color: var(--text);
-      font-weight: 700;
-      font-size: 17px;
-      letter-spacing: -0.01em;
-      flex-shrink: 0;
-    }
-    .brand:hover { color: var(--text); }
-    .brand img { width: 28px; height: 28px; }
-
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      margin-left: 12px;
-      flex: 1;
-    }
-    .nav-links a {
-      color: var(--text-2);
-      font-size: 14px;
-      font-weight: 500;
-      padding: 7px 11px;
-      border-radius: var(--radius-sm);
-      transition: color 0.15s ease, background-color 0.15s ease;
-    }
-    .nav-links a:hover { color: var(--text); background: var(--surface-2); }
-
-    .nav-cta { flex-shrink: 0; }
-
-    /* ---------- Buttons ---------- */
-
-    .btn {
-      display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      font-family: inherit;
-      font-size: 14.5px;
-      font-weight: 600;
-      line-height: 1;
-      padding: 12px 18px;
-      border-radius: 9px;
-      border: 1px solid transparent;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+      -webkit-font-smoothing: antialiased;
     }
-    .btn svg { flex-shrink: 0; }
+
+    main {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .brandmark {
+      display: block;
+      width: var(--mark-w);
+      height: auto;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-top: calc(var(--mark-w) * -0.14);
+    }
+
+    .btn {
+      min-width: 132px;
+      padding: 12px 26px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.2;
+      text-align: center;
+      text-decoration: none;
+      transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+    }
+
+    .btn:active { transform: translateY(1px); }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--mint);
+      outline-offset: 3px;
+    }
 
     .btn-primary {
       background: var(--mint);
-      color: #06130f;
-      border-color: var(--mint);
+      color: #071410;
     }
-    .btn-primary:hover {
-      background: var(--mint-strong);
-      border-color: var(--mint-strong);
-      color: #06130f;
-    }
-    .btn-primary:active { transform: translateY(1px); }
+    .btn-primary:hover { background: var(--mint-hover); }
 
     .btn-secondary {
-      background: var(--surface-2);
-      color: var(--text);
-      border-color: var(--border-strong);
-    }
-    .btn-secondary:hover {
-      background: var(--elevated);
-      border-color: #3d484b;
-      color: var(--text);
-    }
-
-    .btn-ghost {
       background: transparent;
-      color: var(--text-2);
-      border-color: var(--border);
-      padding: 9px 14px;
-      font-size: 14px;
-    }
-    .btn-ghost:hover { color: var(--text); border-color: var(--border-strong); background: var(--surface); }
-
-    .btn-small { padding: 9px 14px; font-size: 14px; }
-
-    /* ---------- Hero ---------- */
-
-    .hero {
-      position: relative;
-      padding: 84px 0 72px;
-      overflow: hidden;
-      border-bottom: 1px solid var(--border);
-    }
-    .hero::before {
-      content: "";
-      position: absolute;
-      inset: -180px auto auto 50%;
-      width: 900px;
-      height: 520px;
-      transform: translateX(-50%);
-      background: radial-gradient(closest-side, rgba(156, 211, 192, 0.10), rgba(156, 211, 192, 0) 72%);
-      pointer-events: none;
-    }
-
-    .hero-grid {
-      position: relative;
-      display: grid;
-      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-      gap: 56px;
-      align-items: center;
-    }
-
-    .eyebrow {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12.5px;
-      font-weight: 600;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-      color: var(--mint);
-      background: var(--mint-soft);
-      border: 1px solid var(--mint-line);
-      border-radius: 999px;
-      padding: 5px 12px;
-      margin: 0 0 22px;
-    }
-
-    h1 {
-      margin: 0 0 18px;
-      font-size: clamp(2.1rem, 4.6vw, 3.4rem);
-      line-height: 1.08;
-      letter-spacing: -0.03em;
-      font-weight: 700;
-    }
-    h1 .accent { color: var(--mint); }
-
-    .lede {
-      margin: 0 0 30px;
-      font-size: clamp(1.02rem, 1.5vw, 1.16rem);
-      color: var(--text-2);
-      max-width: 56ch;
-    }
-
-    .hero-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
-      align-items: center;
-      margin-bottom: 18px;
-    }
-
-    .hero-note {
-      margin: 0;
-      font-size: 13.5px;
-      color: var(--text-3);
-    }
-    .hero-note span { color: var(--text-2); }
-
-    /* Decorative app preview */
-
-    .preview {
-      background: var(--bg-soft);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
-      overflow: hidden;
-      font-size: 12.5px;
-    }
-    .preview-bar {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 14px;
-      border-bottom: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text-3);
-      font-size: 12px;
-    }
-    .preview-bar img { width: 16px; height: 16px; }
-    .preview-title { color: var(--text-2); font-weight: 600; }
-    .preview-pill {
-      margin-left: auto;
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      border: 1px solid var(--border-strong);
-      color: var(--text-3);
-    }
-    .preview-body {
-      display: grid;
-      grid-template-columns: 132px minmax(0, 1fr);
-      min-height: 292px;
-    }
-    .preview-side {
-      border-right: 1px solid var(--border);
-      padding: 12px 8px;
-      background: var(--bg);
-    }
-    .preview-side span {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      padding: 6px 8px;
-      border-radius: 6px;
-      color: var(--text-3);
-      font-size: 12px;
-    }
-    .preview-side span.on {
+      border-color: var(--line);
       color: var(--text);
-      background: var(--mint-soft);
     }
-    .preview-side i {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: currentColor;
-      opacity: 0.55;
-      flex-shrink: 0;
-    }
-    .preview-side span.on i { background: var(--mint); opacity: 1; }
-    .preview-main { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-    .preview-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      padding: 10px 12px;
-    }
-    .preview-card h3 {
-      margin: 0 0 7px;
-      font-size: 11px;
-      font-weight: 600;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-      color: var(--text-3);
-    }
-    .port-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 4px 0;
-      font-family: var(--mono);
-      font-size: 11.5px;
-      color: var(--text-2);
-    }
-    .port-num { color: var(--mint); min-width: 44px; }
-    .port-url { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .dot-live {
-      width: 6px; height: 6px; border-radius: 50%;
-      background: var(--mint); flex-shrink: 0;
-    }
-    .term-line {
-      font-family: var(--mono);
-      font-size: 11.5px;
-      color: var(--text-2);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .term-line .prompt { color: var(--mint); }
-    .term-line .dim { color: var(--text-3); }
-    .git-line {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--text-2);
-      padding: 2px 0;
-    }
-    .git-lane { color: var(--mint); font-family: var(--mono); flex-shrink: 0; }
-    .git-sha { color: var(--text-3); font-family: var(--mono); font-size: 11px; flex-shrink: 0; }
-
-    /* ---------- Sections ---------- */
-
-    section.band { padding: 78px 0; border-bottom: 1px solid var(--border); }
-    section.band:last-of-type { border-bottom: 0; }
-
-    .section-head { max-width: 660px; margin-bottom: 38px; }
-    .section-kicker {
-      margin: 0 0 10px;
-      font-size: 12.5px;
-      font-weight: 600;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--mint);
-    }
-    h2 {
-      margin: 0 0 12px;
-      font-size: clamp(1.55rem, 2.8vw, 2.05rem);
-      line-height: 1.18;
-      letter-spacing: -0.02em;
-    }
-    .section-head p { margin: 0; color: var(--text-2); }
-
-    /* Feature groups */
-
-    .feature-groups {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 20px;
-    }
-
-    .group {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 24px;
-    }
-    .group-head {
-      display: flex;
-      align-items: center;
-      gap: 11px;
-      margin-bottom: 6px;
-    }
-    .group-icon {
-      width: 34px;
-      height: 34px;
-      display: grid;
-      place-items: center;
-      border-radius: 9px;
-      background: var(--mint-soft);
-      border: 1px solid var(--mint-line);
-      color: var(--mint);
-      flex-shrink: 0;
-    }
-    .group h3 { margin: 0; font-size: 17px; letter-spacing: -0.01em; }
-    .group > p { margin: 0 0 16px; color: var(--text-2); font-size: 14px; }
-
-    .feature-list {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-      display: grid;
-      gap: 9px;
-    }
-    .feature-list li {
-      position: relative;
-      padding-left: 20px;
-      color: var(--text-2);
-      font-size: 14px;
-      line-height: 1.5;
-    }
-    .feature-list li::before {
-      content: "";
-      position: absolute;
-      left: 2px;
-      top: 0.52em;
-      width: 8px;
-      height: 5px;
-      border-left: 1.8px solid var(--mint);
-      border-bottom: 1.8px solid var(--mint);
-      transform: rotate(-45deg);
-    }
-    .feature-list strong { color: var(--text); font-weight: 600; }
-
-    /* Quick start */
-
-    .steps {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 20px;
-      counter-reset: step;
-    }
-    .step {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 24px;
-    }
-    .step-num {
-      display: inline-grid;
-      place-items: center;
-      width: 28px;
-      height: 28px;
-      border-radius: 8px;
-      background: var(--mint-soft);
-      border: 1px solid var(--mint-line);
-      color: var(--mint);
-      font-weight: 700;
-      font-size: 13px;
-      margin-bottom: 14px;
-    }
-    .step h3 { margin: 0 0 8px; font-size: 16.5px; }
-    .step p { margin: 0; color: var(--text-2); font-size: 14px; }
-    .step code, .inline-code {
-      font-family: var(--mono);
-      font-size: 0.88em;
-      color: var(--mint);
-      background: var(--bg-soft);
-      border: 1px solid var(--border);
-      border-radius: 5px;
-      padding: 1px 5px;
-    }
-
-    /* Download */
-
-    .download-card {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 32px;
-      align-items: center;
-      background: linear-gradient(180deg, var(--surface) 0%, var(--bg-soft) 100%);
-      border: 1px solid var(--border-strong);
-      border-radius: 16px;
-      padding: 36px;
-    }
-    .download-head { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
-    .download-head img { width: 44px; height: 44px; }
-    .download-head h2 { margin: 0; font-size: clamp(1.4rem, 2.4vw, 1.8rem); }
-    .download-card p { margin: 0 0 10px; color: var(--text-2); max-width: 62ch; }
-    .download-actions { display: flex; flex-direction: column; gap: 10px; align-items: stretch; min-width: 220px; }
-    .download-status {
-      margin: 14px 0 0;
-      font-size: 13px;
-      color: var(--text-3);
-      min-height: 1.4em;
-    }
-    .download-status.is-ready { color: var(--text-2); }
-    .download-links { margin: 6px 0 0; font-size: 13.5px; color: var(--text-3); }
-    .download-links a { margin-right: 14px; }
-
-    /* Footer */
-
-    .site-footer {
-      border-top: 1px solid var(--border);
-      padding: 34px 0 46px;
-      background: var(--bg-soft);
-    }
-    .footer-grid {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 18px;
-    }
-    .footer-brand { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 14px; }
-    .footer-brand img { width: 24px; height: 24px; }
-    .footer-brand strong { color: var(--text); }
-    .footer-links { display: flex; flex-wrap: wrap; gap: 18px; font-size: 14px; }
-    .footer-links a { color: var(--text-2); }
-    .footer-links a:hover { color: var(--text); }
-    .footer-note { margin: 18px 0 0; font-size: 13px; color: var(--text-3); }
-
-    /* ---------- Responsive ---------- */
-
-    @media (max-width: 960px) {
-      .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 40px; }
-      .preview { max-width: 560px; }
-      .feature-groups { grid-template-columns: minmax(0, 1fr); }
-      .steps { grid-template-columns: minmax(0, 1fr); }
-      .download-card { grid-template-columns: minmax(0, 1fr); padding: 28px; }
-      .download-actions { flex-direction: row; flex-wrap: wrap; min-width: 0; }
-    }
-
-    @media (max-width: 720px) {
-      .wrap { padding: 0 18px; }
-      .nav { gap: 10px; flex-wrap: wrap; padding: 10px 0; }
-      .nav-links { order: 3; flex-basis: 100%; margin-left: 0; overflow-x: auto; padding-bottom: 2px; }
-      .nav-links a { white-space: nowrap; }
-      .nav-cta { margin-left: auto; }
-      .hero { padding: 56px 0 52px; }
-      section.band { padding: 56px 0; }
-      .preview-body { grid-template-columns: 108px minmax(0, 1fr); }
-      .preview-side span { font-size: 11px; padding: 5px 6px; }
-      .hero-actions .btn { flex: 1 1 auto; }
-    }
+    .btn-secondary:hover { border-color: #4a5a5c; }
 
     @media (prefers-reduced-motion: reduce) {
-      html { scroll-behavior: auto; }
-      *, *::before, *::after {
-        transition-duration: 0.01ms !important;
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-      }
+      .btn { transition: none; }
     }
   </style>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to content</a>
-
-  <header class="site-header">
-    <div class="wrap nav">
-      <a class="brand" href="#top" aria-label="Patchwork home">
-        <img src="assets/icon-256.png" width="28" height="28" alt="">
-        <span>Patchwork</span>
-      </a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="#features">Features</a>
-        <a href="#quick-start">Quick start</a>
-        <a href="#download">Download</a>
-        <a href="https://github.com/Plutonium-Workshop/patchwork" rel="noopener">Source</a>
-      </nav>
-      <div class="nav-cta">
-        <a class="btn btn-ghost" href="https://github.com/Plutonium-Workshop/patchwork" rel="noopener">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-          GitHub
-        </a>
-      </div>
-    </div>
-  </header>
-
-  <main id="main">
-    <section class="hero" id="top">
-      <div class="wrap hero-grid">
-        <div>
-          <p class="eyebrow">Windows desktop app · Rust · AGPL-3.0</p>
-          <h1>GitHub and Git, sewn into <span class="accent">one desktop app.</span></h1>
-          <p class="lede">
-            Patchwork replaces the browser tab and GitHub Desktop with one native Windows workspace.
-            Manage repositories, issues, pull requests and Actions, run local Git, open a terminal,
-            and share a dev port — without leaving the app.
-          </p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" data-download href="https://github.com/Plutonium-Workshop/patchwork/releases/latest" rel="noopener">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8"/><path d="m4.5 7 3.5 3.5L11.5 7"/><path d="M2.5 13h11"/></svg>
-              Download for Windows
-            </a>
-            <a class="btn btn-secondary" href="https://github.com/Plutonium-Workshop/patchwork" rel="noopener">View on GitHub</a>
-          </div>
-          <p class="hero-note"><span>Free and open source.</span> Installer published on GitHub Releases. Windows 10 and 11.</p>
-        </div>
-
-        <div class="preview" aria-hidden="true">
-          <div class="preview-bar">
-            <img src="assets/icon-256.png" width="16" height="16" alt="">
-            <span class="preview-title">Patchwork</span>
-            <span class="preview-pill">Port manager</span>
-          </div>
-          <div class="preview-body">
-            <div class="preview-side">
-              <span class="on"><i></i>Ports</span>
-              <span><i></i>Dashboard</span>
-              <span><i></i>Repositories</span>
-              <span><i></i>Local changes</span>
-              <span><i></i>Terminal</span>
-              <span><i></i>History</span>
-            </div>
-            <div class="preview-main">
-              <div class="preview-card">
-                <h3>Open ports</h3>
-                <div class="port-row"><span class="dot-live"></span><span class="port-num">:8000</span><span>python -m http.server 8000</span></div>
-                <div class="port-row"><span class="dot-live"></span><span class="port-num">:5173</span><span>npm run dev</span></div>
-              </div>
-              <div class="preview-card">
-                <h3>cloudflared tunnel</h3>
-                <div class="port-row"><span class="port-num">:5173</span><span class="port-url">https://demo-tunnel.trycloudflare.com</span></div>
-              </div>
-              <div class="preview-card">
-                <h3>Terminal</h3>
-                <div class="term-line"><span class="prompt">›</span> npm run dev</div>
-                <div class="term-line dim">VITE ready in 412 ms — local: http://localhost:5173/</div>
-              </div>
-              <div class="preview-card">
-                <h3>History</h3>
-                <div class="git-line"><span class="git-lane">●─╮</span><span class="git-sha">a41c9e2</span><span>Merge pull request #128</span></div>
-                <div class="git-line"><span class="git-lane">│ ●</span><span class="git-sha">7d0b113</span><span>Add tunnel sharing to port manager</span></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="band" id="features">
-      <div class="wrap">
-        <div class="section-head">
-          <p class="section-kicker">Everything in one place</p>
-          <h2>GitHub on the desktop, with real Git underneath.</h2>
-          <p>Every screen works against real GitHub APIs and real local repositories. No embedded browser, no mock data, no shortcuts.</p>
-        </div>
-
-        <div class="feature-groups">
-          <article class="group">
-            <div class="group-head">
-              <span class="group-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6"/><circle cx="18" cy="18" r="3"/><path d="M18 15V9a3 3 0 0 0-3-3h-3"/><path d="m14 3-3 3 3 3"/></svg>
-              </span>
-              <h3>GitHub, without the browser</h3>
-            </div>
-            <p>Sign in once and work across your account and organizations.</p>
-            <ul class="feature-list">
-              <li><strong>Accounts:</strong> personal access token or OAuth device flow, multiple accounts, tokens kept in Windows Credential Manager.</li>
-              <li><strong>Dashboard &amp; search:</strong> activity feed, pinned repositories, contribution calendar, trending repositories, notifications and global search.</li>
-              <li><strong>Repositories:</strong> browse, create, delete, archive, fork, star, watch, edit topics and settings, manage collaborators, transfer ownership.</li>
-              <li><strong>File browser:</strong> folders, previews, README rendering, file history, blame, raw access and a quick editor.</li>
-              <li><strong>Issues &amp; pull requests:</strong> create, filter, comment, label, assign, milestones, reactions, reviews, inline comments, threads, draft PRs and merge methods.</li>
-              <li><strong>Actions, releases &amp; more:</strong> workflows, runs, jobs and logs; cancel and rerun. Releases, gists, projects, organizations, webhooks, deploy keys, secrets and variables.</li>
-            </ul>
-          </article>
-
-          <article class="group">
-            <div class="group-head">
-              <span class="group-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-              </span>
-              <h3>Local Git, done properly</h3>
-            </div>
-            <p>All Git work runs on your machine against real repositories with the real Git CLI.</p>
-            <ul class="feature-list">
-              <li><strong>Start anywhere:</strong> clone, add an existing folder or initialize a new repository.</li>
-              <li><strong>Commit with confidence:</strong> stage, unstage, discard, amend, and review line-by-line diffs before committing.</li>
-              <li><strong>Branches &amp; merges:</strong> create, switch, rename, delete, publish and merge branches. Resolve conflicts with the built-in conflict tools.</li>
-              <li><strong>Sync:</strong> fetch, pull, push, force push with lease, tags and stashes.</li>
-              <li><strong>History &amp; compare:</strong> interactive commit graph, commit details, blame, file history, and branch comparison in unified or side-by-side view.</li>
-              <li><strong>Remotes &amp; identity:</strong> manage remotes, tags, and per-repository or global Git identity. Open the folder in Explorer, your editor, or the terminal.</li>
-            </ul>
-          </article>
-
-          <article class="group">
-            <div class="group-head">
-              <span class="group-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17 10 12 4 7"/><path d="M12 19h8"/></svg>
-              </span>
-              <h3>Beyond both: developer tools</h3>
-            </div>
-            <p>Capabilities that GitHub.com and GitHub Desktop do not offer together.</p>
-            <ul class="feature-list">
-              <li><strong>Workspaces:</strong> group repositories into projects, switch quickly, and give each workspace its own shell and editor overrides.</li>
-              <li><strong>Integrated terminal:</strong> real ConPTY sessions in the repository folder, multiple sessions, shell selection, copy and paste.</li>
-              <li><strong>Port manager:</strong> see open TCP ports and their processes, run quick commands like <span class="inline-code">npm run dev</span> or <span class="inline-code">python -m http.server 8000</span> in the current project folder, and expose a port through a <span class="inline-code">cloudflared</span> quick tunnel.</li>
-              <li><strong>Markdown &amp; profiles:</strong> README rendering with tables, code blocks, lists, quotes and links. Profiles show real GitHub avatars and profile READMEs.</li>
-              <li><strong>Command palette:</strong> jump to screens, repositories, workspaces and actions from the keyboard.</li>
-              <li><strong>Code editor:</strong> open multiple files, edit, find and replace, syntax-highlighted preview, and save local files or commit directly to GitHub.</li>
-            </ul>
-          </article>
-
-          <article class="group">
-            <div class="group-head">
-              <span class="group-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/></svg>
-              </span>
-              <h3>Native Windows integration</h3>
-            </div>
-            <p>Built as a Windows desktop app first, not a web page in a shell.</p>
-            <ul class="feature-list">
-              <li><strong>System notifications:</strong> new GitHub notifications arrive as Windows toasts.</li>
-              <li><strong>Deep links:</strong> open repositories, issues, pull requests, settings or clone prompts with <span class="inline-code">patchwork://</span> links. A second launch hands off to the running app.</li>
-              <li><strong>Secure by default:</strong> credentials live in Windows Credential Manager and are never written to logs, settings or source.</li>
-              <li><strong>Make it yours:</strong> five themes and five accent colors, layout, editor, terminal, Git, notification and shortcut settings.</li>
-              <li><strong>Stays current:</strong> check GitHub Releases for updates and download the installer from inside the app; settings persist in a local SQLite database.</li>
-            </ul>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="band" id="quick-start">
-      <div class="wrap">
-        <div class="section-head">
-          <p class="section-kicker">Quick start</p>
-          <h2>From download to your first commit in three steps.</h2>
-        </div>
-        <div class="steps">
-          <article class="step">
-            <span class="step-num" aria-hidden="true">1</span>
-            <h3>Install Patchwork</h3>
-            <p>Download the Windows installer from the <a href="https://github.com/Plutonium-Workshop/patchwork/releases/latest" rel="noopener">latest release</a> and run it. Patchwork installs per user and registers the <span class="inline-code">patchwork://</span> link handler.</p>
-          </article>
-          <article class="step">
-            <span class="step-num" aria-hidden="true">2</span>
-            <h3>Sign in to GitHub</h3>
-            <p>Use a personal access token with the scopes you need, or start the OAuth device flow and approve the code in your browser. Add more accounts later and switch between them.</p>
-          </article>
-          <article class="step">
-            <span class="step-num" aria-hidden="true">3</span>
-            <h3>Open or clone a repository</h3>
-            <p>Open an existing local folder, clone a repository from GitHub, or create a new one. Work on a branch, commit, push, open the terminal and run your dev server from the port manager.</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="band" id="download">
-      <div class="wrap">
-        <div class="download-card">
-          <div>
-            <div class="download-head">
-              <img src="assets/icon-256.png" width="44" height="44" alt="Patchwork logo">
-              <h2>Get Patchwork for Windows</h2>
-            </div>
-            <p>
-              The installer is published on GitHub Releases. This page looks up the latest release and
-              points the download button at the Windows installer (<span class="inline-code">.exe</span>) when one is available.
-            </p>
-            <p class="download-status" id="download-status" aria-live="polite">Looking up the latest release…</p>
-            <p class="download-links">
-              <a href="https://github.com/Plutonium-Workshop/patchwork/releases" rel="noopener">All releases</a>
-              <a href="https://github.com/Plutonium-Workshop/patchwork" rel="noopener">Source code</a>
-            </p>
-          </div>
-          <div class="download-actions">
-            <a class="btn btn-primary" data-download href="https://github.com/Plutonium-Workshop/patchwork/releases/latest" rel="noopener">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8"/><path d="m4.5 7 3.5 3.5L11.5 7"/><path d="M2.5 13h11"/></svg>
-              Download installer
-            </a>
-            <a class="btn btn-secondary" href="https://github.com/Plutonium-Workshop/patchwork/releases/latest" rel="noopener">Open releases page</a>
-          </div>
-        </div>
-      </div>
-    </section>
+  <main>
+    <img class="brandmark" src="assets/brandmark/pwblack.png" width="1774" height="887" alt="Patchwork">
+    <nav class="actions" aria-label="Links">
+      <a id="download" class="btn btn-primary" href="https://github.com/Plutonium-Workshop/patchwork/releases/latest" rel="noopener">Download</a>
+      <a class="btn btn-secondary" href="https://github.com/Plutonium-Workshop/patchwork" rel="noopener">Source</a>
+    </nav>
   </main>
-
-  <footer class="site-footer">
-    <div class="wrap">
-      <div class="footer-grid">
-        <div class="footer-brand">
-          <img src="assets/icon-256.png" width="24" height="24" alt="">
-          <span><strong>Patchwork</strong> — GitHub and local Git for Windows</span>
-        </div>
-        <nav class="footer-links" aria-label="Footer">
-          <a href="#features">Features</a>
-          <a href="#quick-start">Quick start</a>
-          <a href="#download">Download</a>
-          <a href="https://github.com/Plutonium-Workshop/patchwork" rel="noopener">GitHub</a>
-          <a href="https://github.com/Plutonium-Workshop/patchwork/releases" rel="noopener">Releases</a>
-          <a href="https://github.com/Plutonium-Workshop/patchwork/blob/main/LICENSE" rel="noopener">AGPL-3.0 License</a>
-        </nav>
-      </div>
-      <p class="footer-note">
-        Patchwork is free software licensed under the GNU Affero General Public License v3.0. Built with Rust, Iced and the real Git CLI.
-      </p>
-    </div>
-  </footer>
-
   <script>
+    // Point Download at the Windows installer of the latest release. Until the lookup
+    // finishes, or if it fails, the link opens the latest release page instead.
     (function () {
-      "use strict";
-      var REPO = "Plutonium-Workshop/patchwork";
-      var RELEASES_LATEST = "https://github.com/" + REPO + "/releases/latest";
-      var API_LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest";
-      var buttons = Array.prototype.slice.call(document.querySelectorAll("[data-download]"));
-      var status = document.getElementById("download-status");
-
-      function setStatus(text, ready) {
-        if (!status) return;
-        status.textContent = text;
-        if (ready) status.classList.add("is-ready");
-        else status.classList.remove("is-ready");
-      }
-
-      function formatSize(bytes) {
-        if (typeof bytes !== "number" || !isFinite(bytes) || bytes <= 0) return "";
-        if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
-        if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
-        return bytes + " B";
-      }
-
-      function pickInstaller(assets) {
-        if (!Array.isArray(assets)) return null;
-        var exe = assets.filter(function (a) {
-          return a && typeof a.name === "string" && /\.exe$/i.test(a.name) && typeof a.browser_download_url === "string";
-        });
-        if (!exe.length) return null;
-        var setup = exe.filter(function (a) { return /setup|installer/i.test(a.name); });
-        return (setup.length ? setup : exe)[0];
-      }
-
-      if (!("fetch" in window) || !buttons.length) {
-        setStatus("Releases are listed on GitHub. Use the button to open the latest release.", false);
-        return;
-      }
-
-      fetch(API_LATEST, { headers: { Accept: "application/vnd.github+json" } })
-        .then(function (res) {
-          if (res.status === 404) return { state: "none" };
-          if (res.status === 403 || res.status === 429) return { state: "rate" };
-          if (!res.ok) throw new Error("HTTP " + res.status);
-          return res.json().then(function (data) { return { state: "ok", data: data }; });
+      var btn = document.getElementById("download");
+      if (!btn || !("fetch" in window)) return;
+      fetch("https://api.github.com/repos/Plutonium-Workshop/patchwork/releases/latest", {
+        headers: { Accept: "application/vnd.github+json" }
+      })
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (data) {
+          var assets = data && Array.isArray(data.assets) ? data.assets : [];
+          var exe = assets.filter(function (a) { return a && /\.exe$/i.test(a.name || ""); });
+          var setup = exe.filter(function (a) { return /setup|installer/i.test(a.name); });
+          var pick = (setup.length ? setup : exe)[0];
+          if (pick && pick.browser_download_url) btn.href = pick.browser_download_url;
         })
-        .then(function (result) {
-          if (result.state === "none") {
-            setStatus("No published release was found yet. The button opens the releases page.", false);
-            return;
-          }
-          if (result.state === "rate") {
-            setStatus("GitHub API rate limit reached. The button opens the releases page.", false);
-            return;
-          }
-          var data = result.data || {};
-          var tag = typeof data.tag_name === "string" && data.tag_name ? data.tag_name : "latest";
-          var asset = pickInstaller(data.assets);
-          if (!asset) {
-            setStatus("Release " + tag + " has no Windows installer asset yet. The button opens the releases page.", false);
-            return;
-          }
-          buttons.forEach(function (btn) {
-            btn.href = asset.browser_download_url;
-            if (data.html_url) btn.setAttribute("data-release", data.html_url);
-          });
-          var size = formatSize(asset.size);
-          setStatus("Latest release: " + tag + " — " + asset.name + (size ? " (" + size + ")" : "") + ".", true);
-        })
-        .catch(function () {
-          setStatus("Could not check GitHub Releases right now. The button opens the releases page.", false);
-          buttons.forEach(function (btn) { btn.href = RELEASES_LATEST; });
-        });
+        .catch(function () {});
     })();
   </script>
 </body>

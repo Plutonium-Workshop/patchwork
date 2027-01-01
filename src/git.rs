@@ -31,7 +31,7 @@ fn git_exe() -> String {
 
 /// True when the `git` executable can be started.
 pub fn git_available() -> bool {
-    Command::new(git_exe())
+    git_command()
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -41,7 +41,7 @@ pub fn git_available() -> bool {
 }
 
 pub fn git_version() -> Option<String> {
-    let out = Command::new(git_exe()).arg("--version").output().ok()?;
+    let out = git_command().arg("--version").output().ok()?;
     if out.status.success() {
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
@@ -63,9 +63,26 @@ fn clean_env(cmd: &mut Command) {
         .env("LC_ALL", "C");
 }
 
+/// Builds a non-interactive `git` command.
+///
+/// On Windows the process runs with `CREATE_NO_WINDOW`, so commands such as fetch,
+/// pull and push never open a console window; Patchwork reads their output directly
+/// and reports the result inside the app.
+fn git_command() -> Command {
+    let mut cmd = Command::new(git_exe());
+    clean_env(&mut cmd);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Locates the repository root that contains `path`.
 pub fn discover(path: &Path) -> Option<PathBuf> {
-    let out = Command::new(git_exe())
+    let out = git_command()
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--show-toplevel"])
@@ -86,14 +103,12 @@ pub fn discover(path: &Path) -> Option<PathBuf> {
 pub fn init(path: &Path, default_branch: &str) -> Result<Git, GitError> {
     std::fs::create_dir_all(path).map_err(|e| GitError::new(format!("Could not create folder: {e}")))?;
     let branch = if default_branch.trim().is_empty() { "main" } else { default_branch.trim() };
-    let mut cmd = Command::new(git_exe());
-    clean_env(&mut cmd);
+    let mut cmd = git_command();
     cmd.arg("init").arg("-b").arg(branch).arg(path);
     let out = cmd.output().map_err(|e| GitError::new(format!("Could not run git: {e}")))?;
     if !out.status.success() {
         // Older Git versions do not support `-b`.
-        let mut cmd = Command::new(git_exe());
-        clean_env(&mut cmd);
+        let mut cmd = git_command();
         cmd.arg("init").arg(path);
         let out = cmd.output().map_err(|e| GitError::new(format!("Could not run git: {e}")))?;
         if !out.status.success() {
@@ -111,8 +126,7 @@ pub fn clone(url: &str, dest: &Path) -> Result<Git, GitError> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| GitError::new(format!("Could not create parent folder: {e}")))?;
     }
-    let mut cmd = Command::new(git_exe());
-    clean_env(&mut cmd);
+    let mut cmd = git_command();
     cmd.args(["clone", "--progress"]).arg(url).arg(dest);
     let out = cmd.output().map_err(|e| GitError::new(format!("Could not run git: {e}")))?;
     if !out.status.success() {
@@ -162,8 +176,7 @@ impl Git {
     }
 
     fn base_cmd(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(git_exe());
-        clean_env(&mut cmd);
+        let mut cmd = git_command();
         cmd.arg("-C").arg(&self.root).arg("-c").arg("core.quotepath=false");
         cmd.args(args);
         cmd
@@ -857,7 +870,7 @@ impl Git {
     }
 
     pub fn config_get_global(key: &str) -> Option<String> {
-        let out = Command::new(git_exe()).args(["config", "--global", "--get", key]).output().ok()?;
+        let out = git_command().args(["config", "--global", "--get", key]).output().ok()?;
         if !out.status.success() {
             return None;
         }
@@ -866,8 +879,7 @@ impl Git {
     }
 
     pub fn config_set(&self, key: &str, value: &str, global: bool) -> Result<(), GitError> {
-        let mut cmd = Command::new(git_exe());
-        clean_env(&mut cmd);
+        let mut cmd = git_command();
         if global {
             cmd.arg("config").arg("--global");
         } else {
@@ -883,8 +895,7 @@ impl Git {
     }
 
     pub fn config_set_global(key: &str, value: &str) -> Result<(), GitError> {
-        let mut cmd = Command::new(git_exe());
-        clean_env(&mut cmd);
+        let mut cmd = git_command();
         cmd.args(["config", "--global", key, value]);
         let out = cmd.output().map_err(|e| GitError::new(format!("Could not run git: {e}")))?;
         if out.status.success() {
