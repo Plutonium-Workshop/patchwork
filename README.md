@@ -8,7 +8,7 @@ Patchwork is a native Windows GitHub client and local Git development platform w
 
 The interface is built with [Iced 0.13](https://iced.rs) (native GPU-rendered widgets, no embedded browser), the GitHub integration uses the official REST and GraphQL APIs, and every local Git operation runs the real `git` executable against real repositories. Nothing in the app shows fabricated data: every list, badge and number comes from GitHub, the local repository or the local SQLite database.
 
-> **Verification status:** the project builds, 52 unit tests pass, and the debug executable was run and inspected on screen: a signed-in session loaded live GitHub data (account avatar and repository list), and the Ports & tunnels screen, command palette and a repository modal were viewed. Most screens and all GitHub write actions were not exercised. See [docs/IMPLEMENTATION_TRACKER.md](docs/IMPLEMENTATION_TRACKER.md) for an honest per-feature status.
+> **Verification status:** the project builds, 52 unit tests pass, and the debug executable was run and inspected on screen: a signed-in session loaded live GitHub data (account avatar and repository list), and the Ports & tunnels screen, command palette and a repository modal were viewed. Most screens and all GitHub write actions were not exercised. See [docs/IMPLEMENTATION_TRACKER.md](docs/IMPLEMENTATION_TRACKER.md) for an honest per-feature status. Windows will bring up the safescreen on the first install (this being a false positive) because we have not filed for a license. However, the code is fully open source and you are welcome to look at every nook and cranny to make sure everything is up to par and safe!
 
 ## Feature highlights
 
