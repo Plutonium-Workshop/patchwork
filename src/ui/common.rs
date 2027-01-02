@@ -95,6 +95,27 @@ pub fn set_tick(tick: u64) {
     UI_TICK.store(tick, Ordering::Relaxed);
 }
 
+/// Repository owner mark: the owner's real avatar once loaded, otherwise a Font Awesome users icon
+/// of the same pixel size. Used where repositories are listed or searched.
+pub fn repo_owner_mark<'a>(
+    app: &'a crate::app::App,
+    owner: &crate::github::types::User,
+    size: f32,
+    fallback: Color,
+) -> El<'a> {
+    let url = owner.avatar_url.trim();
+    if !url.is_empty() {
+        if let Some(handle) = app.avatar_handle(url) {
+            return iced::widget::image(handle)
+                .width(size)
+                .height(size)
+                .content_fit(iced::ContentFit::Cover)
+                .into();
+        }
+    }
+    icons::icon("fa-users", size, fallback).into()
+}
+
 /// Real GitHub avatar image when cached, otherwise an initials fallback.
 pub fn avatar_img<'a>(app: &'a crate::app::App, url: &str, login: &str, size: f32) -> El<'a> {
     if let Some(handle) = app.avatar_handle(url) {
@@ -321,12 +342,17 @@ pub fn btn<'a>(c: &Colors, label: &str, msg: Option<Message>, kind: ButtonKind) 
         .into()
 }
 
-/// Large landing/hero button with the same shared Material button styles.
-pub fn btn_lg<'a>(c: &Colors, label: &str, msg: Option<Message>, kind: ButtonKind) -> El<'a> {
+/// Large landing/hero button with a leading icon.
+pub fn btn_lg_icon<'a>(c: &Colors, icon_name: &str, label: &str, msg: Option<Message>, kind: ButtonKind) -> El<'a> {
     let cc = *c;
     let fg = button_fg(c, kind, &msg);
-    button(text(label.to_string()).size(14).color(fg).font(FONT_SEMIBOLD))
-        .padding([12, 18])
+    let row = Row::new()
+        .spacing(7)
+        .align_y(Alignment::Center)
+        .push(icons::icon(icon_name, 16.0, fg))
+        .push(text(label.to_string()).size(13.5).color(fg).font(FONT_SEMIBOLD));
+    button(row)
+        .padding([12, 14])
         .style(move |_t, s| style::button_style(&cc, kind)(_t, s))
         .on_press_maybe(msg)
         .into()
@@ -368,6 +394,20 @@ pub fn icon_btn<'a>(c: &Colors, icon_name: &str, msg: Option<Message>, kind: But
         .style(move |_t, s| style::button_style(&cc, kind)(_t, s))
         .on_press_maybe(msg)
         .into()
+}
+
+/// Round icon-only button with a short hover/focus tooltip below it.
+pub fn icon_btn_tip<'a>(c: &Colors, icon_name: &str, tip: &'static str, msg: Option<Message>, kind: ButtonKind) -> El<'a> {
+    let cc = *c;
+    iced::widget::tooltip::Tooltip::new(
+        icon_btn(c, icon_name, msg, kind),
+        container(text(tip.to_string()).size(11.5))
+            .padding([4, 8])
+            .style(move |_t| style::tooltip_style(&cc)(_t)),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .gap(6)
+    .into()
 }
 
 /// Link-styled button.

@@ -24,6 +24,7 @@ pub enum Message {
     NavBack,
     SidebarToggle,
     Palette(PaletteMsg),
+    Tutorial(TutorialMsg),
     GlobalSearchChanged(String),
     GlobalSearchSubmit,
     ToastDismiss(u64),

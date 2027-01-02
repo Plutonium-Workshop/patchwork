@@ -66,6 +66,7 @@ Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\icons\fontawesome\LICENSE.txt"; DestDir: "{app}\assets\icons\fontawesome"; Flags: ignoreversion
 
 [Icons]
 ; Start Menu and desktop shortcuts carry the AppUserModelID that the app sets at

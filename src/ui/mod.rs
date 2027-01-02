@@ -28,5 +28,6 @@ pub mod ports;
 pub mod settings;
 pub mod modals;
 pub mod palette;
+pub mod tutorial;
 pub mod templates;
 pub mod cloudflare;

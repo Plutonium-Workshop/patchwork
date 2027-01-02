@@ -153,18 +153,30 @@ impl App {
                 self.repos_explore_task()
             }
             ReposMsg::MineLoaded(r) => {
+                let avatars = match &r {
+                    Ok(repos) => self.ensure_repo_avatars(repos),
+                    Err(_) => Task::none(),
+                };
                 self.repos.loaded_mine = r.is_ok();
                 self.repos.mine = Load::from_result(r);
-                Task::none()
+                avatars
             }
             ReposMsg::StarredLoaded(r) => {
+                let avatars = match &r {
+                    Ok(repos) => self.ensure_repo_avatars(repos),
+                    Err(_) => Task::none(),
+                };
                 self.repos.loaded_starred = r.is_ok();
                 self.repos.starred = Load::from_result(r);
-                Task::none()
+                avatars
             }
             ReposMsg::ExploreLoaded(r) => {
+                let avatars = match &r {
+                    Ok(repos) => self.ensure_repo_avatars(repos),
+                    Err(_) => Task::none(),
+                };
                 self.repos.explore = Load::from_result(r);
-                Task::none()
+                avatars
             }
             ReposMsg::OpenCreateRepo => {
                 self.open_modal(Modal::CreateRepo(CreateRepoForm {

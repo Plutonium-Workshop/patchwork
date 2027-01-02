@@ -1,5 +1,10 @@
-//! Vector icon set. Icons are small stroke SVGs rendered in the current palette color and
-//! cached so iced rasterizes each (icon, color) pair only once.
+//! Vector icon set. Icons are small SVGs rendered in the current palette color and cached so
+//! iced rasterizes each (icon, color) pair only once.
+//!
+//! Names starting with `fa-` use Font Awesome Free 6.7.2 Solid SVG files from
+//! `assets/icons/fontawesome/solid/`. Font Awesome Free is by Fonticons, Inc.; icons are
+//! licensed CC BY 4.0 and the bundled `assets/icons/fontawesome/LICENSE.txt` has the full terms.
+//! Other names use the original Patchwork stroke set.
 
 use crate::theme::{hex_string, Colors};
 use iced::widget::svg;
@@ -96,8 +101,81 @@ fn body(name: &str) -> &'static str {
     }
 }
 
+/// Every Font Awesome name that `icons::icon` can render (kept in sync with `fa_svg`).
+const FA_ICON_NAMES: &[&str] = &[
+    "fa-house",
+    "fa-folder-tree",
+    "fa-folder-open",
+    "fa-cubes",
+    "fa-box-archive",
+    "fa-circle-dot",
+    "fa-code-pull-request",
+    "fa-play",
+    "fa-bell",
+    "fa-code-commit",
+    "fa-code-branch",
+    "fa-clock-rotate-left",
+    "fa-code-compare",
+    "fa-table-columns",
+    "fa-pen-to-square",
+    "fa-terminal",
+    "fa-network-wired",
+    "fa-clock",
+    "fa-cloud",
+    "fa-gear",
+    "fa-users",
+    "fa-graduation-cap",
+    "fa-circle-question",
+    "fa-circle-check",
+    "fa-circle-info",
+    "fa-arrow-left",
+    "fa-arrow-right",
+    "fa-xmark",
+    "fa-user",
+];
+
+/// Font Awesome Free Solid icon files (name -> embedded SVG source).
+fn fa_svg(name: &str) -> Option<&'static str> {
+    match name {
+        "fa-house" => Some(include_str!("../assets/icons/fontawesome/solid/house.svg")),
+        "fa-folder-tree" => Some(include_str!("../assets/icons/fontawesome/solid/folder-tree.svg")),
+        "fa-folder-open" => Some(include_str!("../assets/icons/fontawesome/solid/folder-open.svg")),
+        "fa-cubes" => Some(include_str!("../assets/icons/fontawesome/solid/cubes.svg")),
+        "fa-box-archive" => Some(include_str!("../assets/icons/fontawesome/solid/box-archive.svg")),
+        "fa-circle-dot" => Some(include_str!("../assets/icons/fontawesome/solid/circle-dot.svg")),
+        "fa-code-pull-request" => Some(include_str!("../assets/icons/fontawesome/solid/code-pull-request.svg")),
+        "fa-play" => Some(include_str!("../assets/icons/fontawesome/solid/play.svg")),
+        "fa-bell" => Some(include_str!("../assets/icons/fontawesome/solid/bell.svg")),
+        "fa-code-commit" => Some(include_str!("../assets/icons/fontawesome/solid/code-commit.svg")),
+        "fa-code-branch" => Some(include_str!("../assets/icons/fontawesome/solid/code-branch.svg")),
+        "fa-clock-rotate-left" => Some(include_str!("../assets/icons/fontawesome/solid/clock-rotate-left.svg")),
+        "fa-code-compare" => Some(include_str!("../assets/icons/fontawesome/solid/code-compare.svg")),
+        "fa-table-columns" => Some(include_str!("../assets/icons/fontawesome/solid/table-columns.svg")),
+        "fa-pen-to-square" => Some(include_str!("../assets/icons/fontawesome/solid/pen-to-square.svg")),
+        "fa-terminal" => Some(include_str!("../assets/icons/fontawesome/solid/terminal.svg")),
+        "fa-network-wired" => Some(include_str!("../assets/icons/fontawesome/solid/network-wired.svg")),
+        "fa-clock" => Some(include_str!("../assets/icons/fontawesome/solid/clock.svg")),
+        "fa-cloud" => Some(include_str!("../assets/icons/fontawesome/solid/cloud.svg")),
+        "fa-gear" => Some(include_str!("../assets/icons/fontawesome/solid/gear.svg")),
+        "fa-users" => Some(include_str!("../assets/icons/fontawesome/solid/users.svg")),
+        "fa-graduation-cap" => Some(include_str!("../assets/icons/fontawesome/solid/graduation-cap.svg")),
+        "fa-circle-question" => Some(include_str!("../assets/icons/fontawesome/solid/circle-question.svg")),
+        "fa-circle-check" => Some(include_str!("../assets/icons/fontawesome/solid/circle-check.svg")),
+        "fa-circle-info" => Some(include_str!("../assets/icons/fontawesome/solid/circle-info.svg")),
+        "fa-arrow-left" => Some(include_str!("../assets/icons/fontawesome/solid/arrow-left.svg")),
+        "fa-arrow-right" => Some(include_str!("../assets/icons/fontawesome/solid/arrow-right.svg")),
+        "fa-xmark" => Some(include_str!("../assets/icons/fontawesome/solid/xmark.svg")),
+        "fa-user" => Some(include_str!("../assets/icons/fontawesome/solid/user.svg")),
+        _ => None,
+    }
+}
+
 fn svg_source(name: &str, color: Color) -> Vec<u8> {
     let c = hex_string(color);
+    if let Some(raw) = fa_svg(name) {
+        let styled = raw.replacen("<svg ", &format!(r#"<svg width="512" height="512" fill="{c}" "#), 1);
+        return styled.into_bytes();
+    }
     let b = body(name).replace("{c}", &c);
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{b}</svg>"##
@@ -130,4 +208,29 @@ pub fn icon_primary<'a>(colors: &Colors, name: &str, size: f32) -> iced::widget:
 /// Icon tinted with the secondary text color.
 pub fn icon_muted<'a>(colors: &Colors, name: &str, size: f32) -> iced::widget::Svg<'a> {
     icon(name, size, colors.text_secondary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_awesome_icons_render_with_fill_color() {
+        for name in FA_ICON_NAMES {
+            let raw = fa_svg(name).unwrap_or_else(|| panic!("missing Font Awesome icon {name}"));
+            assert!(raw.contains("viewBox="), "{name} must have a viewBox");
+            assert!(raw.contains("<path"), "{name} must contain path data");
+            let svg = String::from_utf8(svg_source(name, Color::from_rgb(0.1, 0.2, 0.3))).unwrap();
+            assert!(svg.contains("width=\"512\""), "{name} must size to 512 px in the SVG source");
+            assert!(svg.contains("fill="), "{name} must inherit the requested color");
+            assert!(svg.matches("fill=").count() == 1, "{name} must set fill only on the SVG root");
+        }
+    }
+
+    #[test]
+    fn unknown_fa_name_falls_back_to_stroke_icon() {
+        let svg = String::from_utf8(svg_source("fa-not-an-icon", Color::BLACK)).unwrap();
+        assert!(svg.contains("stroke-width"));
+        assert!(svg.contains("<circle"));
+    }
 }

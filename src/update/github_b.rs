@@ -808,6 +808,11 @@ impl App {
                 self.search_task(1)
             }
             SearchMsg::Loaded { page, append, result } => {
+                // Repository results show the owner's avatar, so start those public downloads now.
+                let avatars = match &result {
+                    Ok((_, SearchResults::Repos(items))) => self.ensure_repo_avatars(items),
+                    _ => Task::none(),
+                };
                 match result {
                     Ok((total, res)) => {
                         self.search.total = total;
@@ -828,7 +833,7 @@ impl App {
                         }
                     }
                 }
-                Task::none()
+                avatars
             }
             SearchMsg::LoadMore => {
                 let loaded = match self.search.results.ready() {

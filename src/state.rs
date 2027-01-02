@@ -664,6 +664,51 @@ impl Default for PaletteState {
     }
 }
 
+/// Number of pages in the first-run welcome tour.
+pub const TUTORIAL_STEP_COUNT: usize = 6;
+
+/// First-run welcome tour overlay state.
+#[derive(Clone, Debug, Default)]
+pub struct TutorialState {
+    pub open: bool,
+    pub step: usize,
+    /// True when the tour was opened from guest mode, so the GitHub step shows a hint.
+    pub is_guest: bool,
+}
+
+impl TutorialState {
+    pub fn current_step(&self) -> usize {
+        self.step.min(TUTORIAL_STEP_COUNT.saturating_sub(1))
+    }
+    pub fn is_last_step(&self) -> bool {
+        self.current_step() + 1 >= TUTORIAL_STEP_COUNT
+    }
+    /// Advances one step. Returns `true` when already on the last step, so the caller can close
+    /// and save the tour instead of advancing past the end.
+    pub fn advance(&mut self) -> bool {
+        if self.is_last_step() {
+            true
+        } else {
+            self.step = self.current_step() + 1;
+            false
+        }
+    }
+    /// Moves back one step, stopping at the first step.
+    pub fn retreat(&mut self) {
+        self.step = self.current_step().saturating_sub(1);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum TutorialMsg {
+    Open,
+    Next,
+    Back,
+    Skip,
+    /// Swallows clicks on the dimmed backdrop behind the tour.
+    Noop,
+}
+
 #[derive(Clone, Debug)]
 pub enum PaletteMsg {
     Open,
@@ -685,6 +730,7 @@ pub enum CommandId {
     NewTerminal,
     TerminalInRepo,
     OpenSettingsSection(SettingsSection),
+    OpenTutorial,
     Theme(ThemeChoice),
     Accent(AccentChoice),
     SwitchAccount(i64),

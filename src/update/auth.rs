@@ -104,10 +104,13 @@ impl App {
             LoginMsg::ContinueAsGuest => {
                 self.login.guest = true;
                 self.login.error = None;
+                // Guests always get the welcome tour, even if it was completed in an earlier session.
+                self.open_tutorial(true);
                 Task::none()
             }
             LoginMsg::BackToLogin => {
                 self.login.guest = false;
+                self.close_tutorial();
                 Task::none()
             }
             LoginMsg::DismissError => {
@@ -280,6 +283,7 @@ impl App {
         if self.login.client_id_input.trim().is_empty() {
             self.login.client_id_input = self.settings.oauth_client_id.clone();
         }
+        self.maybe_open_tutorial_after_sign_in();
         self.save_settings();
         self.toast_success(format!("Signed in as @{}.", acc.login));
         let nav = self.navigate(Route::Dashboard);
@@ -329,6 +333,7 @@ impl App {
                 self.reset_github();
                 self.reset_account_scoped_state();
                 self.auth_banner = None;
+                self.maybe_open_tutorial_after_sign_in();
                 self.save_settings();
                 self.toast_success(format!("Switched to @{}.", acc.login));
                 let route = self.route.clone();
@@ -372,6 +377,7 @@ impl App {
             self.route_history.clear();
             self.issue_view = None;
             self.pull_view = None;
+            self.close_tutorial();
             // Switch to another saved account automatically when one exists.
             if let Some(next) = self.accounts.first().cloned() {
                 self.settings.active_account = Some(next.id);
@@ -380,6 +386,7 @@ impl App {
                         self.token = Some(token);
                         self.active_account = Some(next);
                         self.reset_github();
+                        self.maybe_open_tutorial_after_sign_in();
                         self.toast_success(format!("Signed out of @{login}. Now using @{}.", self.active_account.as_ref().map(|a| a.login.clone()).unwrap_or_default()));
                     }
                     _ => {

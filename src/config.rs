@@ -189,6 +189,8 @@ pub struct Settings {
     pub active_account: Option<i64>,
     pub active_workspace: Option<i64>,
     pub last_route: String,
+    /// True after the first-run tour is finished or skipped, so it is not shown again.
+    pub tutorial_done: bool,
 }
 
 impl Default for Settings {
@@ -228,6 +230,7 @@ impl Default for Settings {
             active_account: None,
             active_workspace: None,
             last_route: String::new(),
+            tutorial_done: false,
         }
     }
 }
@@ -419,5 +422,19 @@ mod tests {
         assert_eq!(back.binding("open_palette").unwrap().key, "p");
         assert_eq!(back.sidebar_width, 420.0);
         assert!(back.binding("refresh").unwrap().matches("f5", false, false, false));
+    }
+
+    #[test]
+    fn tutorial_done_defaults_false_and_roundtrips() {
+        let mut s = Settings::default();
+        assert!(!s.tutorial_done);
+        s.tutorial_done = true;
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(back.tutorial_done);
+        // Older settings files without the field still load and show the tour once.
+        let legacy = r#"{"theme":"midnight"}"#;
+        let old: Settings = serde_json::from_str(legacy).unwrap();
+        assert!(!old.tutorial_done);
     }
 }

@@ -5,13 +5,14 @@
 use crate::app::App;
 use crate::github;
 use crate::message::Message;
-use crate::state::{PaletteMsg, Route};
+use crate::state::{LoginMsg, PaletteMsg, Route};
 use crate::theme::Colors;
 use crate::ui::common::{self, hfill, icons, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::ui::{
     actions, activity, branches, cloudflare, compare, dashboard, editor, git_history, history, issues, local, login, modals,
-    notifications, palette, ports, pulls, remote, repos, search, settings, social, stashes, templates, terminal, workspace,
+    notifications, palette, ports, pulls, remote, repos, search, settings, social, stashes, templates, terminal, tutorial,
+    workspace,
 };
 use iced::widget::{button, container, opaque, row, stack, Column, Row, Space};
 use iced::{Alignment, Color, Length, Padding};
@@ -34,6 +35,9 @@ pub fn view(app: &App) -> El<'_> {
     }
     if let Some(m) = modals::view(app) {
         layers.push(m);
+    }
+    if let Some(t) = tutorial::view(app) {
+        layers.push(t);
     }
     if !app.toasts.is_empty() {
         layers.push(toasts(app));
@@ -112,11 +116,23 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
     // With the sidebar hidden the top bar keeps the layout compact: the brand collapses to
     // its logo, the sidebar button restores navigation, then Back, then the screen name.
     if !app.sidebar_visible && !matches!(app.route, Route::Dashboard) {
-        bar = bar.push(common::icon_btn(c, "sidebar", Some(Message::SidebarToggle), ButtonKind::Ghost));
+        bar = bar.push(common::icon_btn_tip(
+            c,
+            "fa-table-columns",
+            "Show sidebar (Ctrl+B)",
+            Some(Message::SidebarToggle),
+            ButtonKind::Ghost,
+        ));
     }
 
     if !app.route_history.is_empty() {
-        bar = bar.push(common::icon_btn(c, "chevron-left", Some(Message::NavBack), ButtonKind::Ghost));
+        bar = bar.push(common::icon_btn_tip(
+            c,
+            "chevron-left",
+            "Back (Alt+Left)",
+            Some(Message::NavBack),
+            ButtonKind::Ghost,
+        ));
     }
 
     if !app.sidebar_visible && !matches!(app.route, Route::Dashboard) {
@@ -148,15 +164,22 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
         Some(Message::Palette(PaletteMsg::Open)),
         ButtonKind::Secondary,
     ));
-    bar = bar.push(common::icon_btn(
+    bar = bar.push(common::icon_btn_tip(
         c,
-        "help",
+        "fa-circle-question",
+        "Keyboard shortcuts (Ctrl+/)",
         Some(Message::Command(crate::state::CommandId::OpenSettingsSection(crate::state::SettingsSection::Shortcuts))),
         ButtonKind::Ghost,
     ));
 
     if app.signed_in() {
-        bar = bar.push(common::icon_btn(c, "bell", Some(Message::Nav(Route::Notifications)), ButtonKind::Ghost));
+        bar = bar.push(common::icon_btn_tip(
+            c,
+            "fa-bell",
+            "Notifications",
+            Some(Message::Nav(Route::Notifications)),
+            ButtonKind::Ghost,
+        ));
         if app.unread_notifications > 0 {
             bar = bar.push(common::badge(c, app.unread_notifications.to_string(), BadgeKind::Accent));
         }
@@ -179,6 +202,16 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
                 .on_press(Message::Nav(Route::Profile { login })),
             );
         }
+    } else {
+        // Guest mode: show the current mode and a direct way back to the sign-in screen.
+        bar = bar.push(common::badge(c, "Guest", BadgeKind::Neutral));
+        bar = bar.push(common::btn_icon(
+            c,
+            "fa-user",
+            Some("Sign in"),
+            Some(Message::Login(LoginMsg::BackToLogin)),
+            ButtonKind::Secondary,
+        ));
     }
 
     container(bar)
@@ -213,14 +246,14 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
     let mut nav = Column::new().spacing(3).padding([10, 12]).width(Length::Fill);
     // Navigation drawer: one short destination per row with clear grouped labels. Secondary
     // screens remain reachable from Profile, Settings or the command palette.
-    nav = nav.push(nav_item(app, "Home", "home", Route::Dashboard, None));
+    nav = nav.push(nav_item(app, "Home", "fa-house", Route::Dashboard, None));
     nav = nav.push(sidebar_label(c, "GitHub"));
-    nav = nav.push(nav_item(app, "Repositories", "repo", Route::Repositories, None));
-    nav = nav.push(nav_item(app, "Templates", "archive", Route::Templates, None));
-    nav = nav.push(nav_item(app, "Issues", "issue", Route::Issues, None));
-    nav = nav.push(nav_item(app, "Pull requests", "pr", Route::Pulls, None));
-    nav = nav.push(nav_item(app, "Actions", "workflow", Route::Actions, None));
-    nav = nav.push(nav_item(app, "Notifications", "bell", Route::Notifications, Some(app.unread_notifications)));
+    nav = nav.push(nav_item(app, "Repositories", "fa-folder-tree", Route::Repositories, None));
+    nav = nav.push(nav_item(app, "Templates", "fa-cubes", Route::Templates, None));
+    nav = nav.push(nav_item(app, "Issues", "fa-circle-dot", Route::Issues, None));
+    nav = nav.push(nav_item(app, "Pull requests", "fa-code-pull-request", Route::Pulls, None));
+    nav = nav.push(nav_item(app, "Actions", "fa-play", Route::Actions, None));
+    nav = nav.push(nav_item(app, "Notifications", "fa-bell", Route::Notifications, Some(app.unread_notifications)));
 
     nav = nav.push(sidebar_label(c, "Local"));
     if let Some(repo) = &app.local.current {
@@ -229,7 +262,7 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
             Row::new()
                 .spacing(7)
                 .align_y(Alignment::Center)
-                .push(icons::icon("folder", 13.0, c.text_muted))
+                .push(icons::icon("fa-folder-open", 13.0, c.text_muted))
                 .push(text(short).size(12).color(c.text_secondary).font(common::MONO)),
         )
         .padding([5, 10])
@@ -241,21 +274,21 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
         });
         nav = nav.push(container(chip).padding(Padding { top: 2.0, bottom: 4.0, left: 0.0, right: 0.0 }).width(Length::Fill));
     }
-    nav = nav.push(nav_item(app, "Local changes", "commit", Route::Local, None));
-    nav = nav.push(nav_item(app, "Branches", "branch", Route::Branches, None));
-    nav = nav.push(nav_item(app, "Stashes", "layers", Route::Stashes, None));
-    nav = nav.push(nav_item(app, "History", "merge", Route::History, None));
-    nav = nav.push(nav_item(app, "Compare", "git", Route::Compare, None));
+    nav = nav.push(nav_item(app, "Local changes", "fa-code-commit", Route::Local, None));
+    nav = nav.push(nav_item(app, "Branches", "fa-code-branch", Route::Branches, None));
+    nav = nav.push(nav_item(app, "Stashes", "fa-box-archive", Route::Stashes, None));
+    nav = nav.push(nav_item(app, "History", "fa-clock-rotate-left", Route::History, None));
+    nav = nav.push(nav_item(app, "Compare", "fa-code-compare", Route::Compare, None));
 
     nav = nav.push(sidebar_label(c, "Tools"));
-    nav = nav.push(nav_item(app, "Workspace", "folder", Route::Workspace, None));
-    nav = nav.push(nav_item(app, "Editor", "edit", Route::Editor, None));
-    nav = nav.push(nav_item(app, "Terminal", "terminal", Route::Terminal, None));
-    nav = nav.push(nav_item(app, "Ports & tunnels", "globe", Route::Ports, None));
-    nav = nav.push(nav_item(app, "Command history", "clock", Route::GitHistory, None));
+    nav = nav.push(nav_item(app, "Workspace", "fa-table-columns", Route::Workspace, None));
+    nav = nav.push(nav_item(app, "Editor", "fa-pen-to-square", Route::Editor, None));
+    nav = nav.push(nav_item(app, "Terminal", "fa-terminal", Route::Terminal, None));
+    nav = nav.push(nav_item(app, "Ports & tunnels", "fa-network-wired", Route::Ports, None));
+    nav = nav.push(nav_item(app, "Command history", "fa-clock", Route::GitHistory, None));
 
     nav = nav.push(sidebar_label(c, "Cloudflare"));
-    nav = nav.push(nav_item(app, "Cloudflare", "cloud", Route::Cloudflare, None));
+    nav = nav.push(nav_item(app, "Cloudflare", "fa-cloud", Route::Cloudflare, None));
 
     let scroll = iced::widget::scrollable(nav)
         .style(move |_t, _s| style::scrollable_style(&cc))
@@ -267,13 +300,13 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
         .spacing(4)
         .padding(Padding { top: 0.0, bottom: 8.0, left: 12.0, right: 12.0 })
         .push(container(Space::new(Length::Fill, Length::Fixed(1.0))).width(Length::Fill).style(move |_t| style::divider(&cc)))
-        .push(container(nav_item(app, "Settings", "settings", Route::Settings, None)).padding(Padding { top: 6.0, bottom: 0.0, left: 0.0, right: 0.0 }))
+        .push(container(nav_item(app, "Settings", "fa-gear", Route::Settings, None)).padding(Padding { top: 6.0, bottom: 0.0, left: 0.0, right: 0.0 }))
         .push(
             button(
                 Row::new()
                     .spacing(12)
                     .align_y(Alignment::Center)
-                    .push(icons::icon("sidebar", 16.0, c.text_muted))
+                    .push(icons::icon("fa-table-columns", 16.0, c.text_muted))
                     .push(text("Hide sidebar".to_string()).size(13).color(c.text_secondary))
                     .push(hfill())
                     .push(

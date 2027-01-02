@@ -214,6 +214,17 @@ impl App {
         let name = key_name(&key);
         let text_str = text.as_deref();
 
+        // 0. Welcome tour overlay: arrow keys and Enter move through the pages, Esc closes it.
+        if self.tutorial.open {
+            match name.as_str() {
+                "escape" => return self.update_tutorial(TutorialMsg::Skip),
+                "arrowright" => return self.update_tutorial(TutorialMsg::Next),
+                "arrowleft" => return self.update_tutorial(TutorialMsg::Back),
+                "enter" if !ctrl && !alt => return self.update_tutorial(TutorialMsg::Next),
+                _ => return Task::none(),
+            }
+        }
+
         // 1. Shortcut capture in Settings.
         if let Some(action) = self.settings_ui.capture_action.clone() {
             if name == "escape" {
@@ -442,6 +453,49 @@ impl App {
         }
     }
 
+    // ---------- Welcome tour ----------
+
+    pub(crate) fn update_tutorial(&mut self, msg: TutorialMsg) -> Task<Message> {
+        match msg {
+            TutorialMsg::Open => {
+                self.close_palette_animated();
+                let guest = !self.signed_in() && self.login.guest;
+                self.open_tutorial(guest);
+                Task::none()
+            }
+            TutorialMsg::Next => {
+                if !self.tutorial.open {
+                    return Task::none();
+                }
+                if self.tutorial.advance() {
+                    self.finish_tutorial();
+                }
+                Task::none()
+            }
+            TutorialMsg::Back => {
+                if self.tutorial.open {
+                    self.tutorial.retreat();
+                }
+                Task::none()
+            }
+            TutorialMsg::Skip => {
+                if self.tutorial.open {
+                    self.finish_tutorial();
+                }
+                Task::none()
+            }
+            TutorialMsg::Noop => Task::none(),
+        }
+    }
+
+    fn finish_tutorial(&mut self) {
+        self.close_tutorial();
+        if !self.settings.tutorial_done {
+            self.settings.tutorial_done = true;
+            self.save_settings();
+        }
+    }
+
     // ---------- Commands ----------
 
     pub(crate) fn handle_command(&mut self, cmd: CommandId) -> Task<Message> {
@@ -469,6 +523,7 @@ impl App {
                 self.settings_ui.section = section;
                 self.navigate(Route::Settings)
             }
+            CommandId::OpenTutorial => self.update_tutorial(TutorialMsg::Open),
             CommandId::Theme(theme) => {
                 self.settings.theme = theme;
                 self.apply_theme();

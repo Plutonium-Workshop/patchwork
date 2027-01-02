@@ -181,11 +181,11 @@ fn results_view<'a>(c: &Colors, app: &'a App, results: &SearchResults) -> El<'a>
     let rows: El<'a> = match results {
         SearchResults::Repos(repos) => {
             if repos.is_empty() {
-                empty(c, "repo", "No repositories found", "Try a different query or remove qualifiers.")
+                empty(c, "fa-folder-tree", "No repositories found", "Try a different query or remove qualifiers.")
             } else {
                 let mut list = Column::new().spacing(6).width(Length::Fill);
                 for r in repos {
-                    list = list.push(repo_row(c, r));
+                    list = list.push(repo_row(c, app, r));
                 }
                 list.into()
             }
@@ -253,8 +253,14 @@ fn results_view<'a>(c: &Colors, app: &'a App, results: &SearchResults) -> El<'a>
     col.into()
 }
 
-fn repo_row<'a>(c: &Colors, r: &Repo) -> El<'a> {
-    let mut title = Row::new().spacing(8).align_y(Alignment::Center).push(icons::icon("repo", 15.0, c.text_secondary)).push(h3(c, r.full_name.as_str()));
+fn repo_row<'a>(c: &Colors, app: &'a App, r: &Repo) -> El<'a> {
+    // Show the repository owner's avatar when available, otherwise the Font Awesome users icon,
+    // both at the same 15 px size as the old repository icon.
+    let mut title = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(repo_owner_mark(app, &r.owner, 15.0, c.text_secondary))
+        .push(h3(c, r.full_name.as_str()));
     if r.private {
         title = title.push(badge(c, "Private", BadgeKind::Neutral));
     }

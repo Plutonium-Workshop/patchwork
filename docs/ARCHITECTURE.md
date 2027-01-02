@@ -14,7 +14,7 @@ src/
 ├── state.rs             All per-screen UI state, per-screen *Msg enums, Modal forms, PendingAction
 ├── config.rs            Settings struct, ThemeChoice, AccentChoice, PullStrategy, MergeMethod, shortcuts
 ├── theme.rs             Material 3-inspired colour tokens derived from the brandmark; tonal light/dark palettes; ANSI colours
-├── icons.rs             Inline stroke SVG icon set, cached handles
+├── icons.rs             Stroke SVG icon set plus embedded Font Awesome Free 6.7.2 Solid SVGs (fa-* names), cached handles
 ├── util.rs              Paths, time/number formatting, fuzzy matching, opening URLs/paths/Explorer
 ├── auth/mod.rs          OAuth Device Flow, token validation, Windows Credential Manager, Secret wrapper
 ├── cloudflare/          Official Cloudflare API client, serde types, errors + permission guidance,
@@ -59,6 +59,7 @@ src/
     ├── common.rs        Building blocks: page/card/section, text tokens, inputs, search bar, textarea, tabs, states,
     │                    markdown subset renderer, diff viewer, modal frame, avatar
     ├── shell.rs         Window composition: top app bar, navigation drawer, status bar, toasts, screen dispatch, overlays
+    ├── tutorial.rs      Six-step first-run/guest welcome tour overlay and step content
     ├── markdown.rs      Markdown renderer (inline spans, code blocks, tables, lists, quotes, downloaded images and SVG badges, link chips for failed loads)
     ├── ports.rs         Ports & tunnels screen (listeners, quick commands, cloudflared tunnels)
     ├── login.rs, dashboard.rs, repos.rs, remote.rs, issues.rs, pulls.rs, actions.rs, notifications.rs,
@@ -89,7 +90,7 @@ src/
 - `App` (`src/app.rs`) owns settings, database handle, account list and active token, a `GitHub` client, navigation (`Route`, `route_history`), overlays (`issue_view`, `pull_view`, `Modal`), palette, toasts, a recently visited repository list (`recent_repos`) and one state struct per screen (`ReposState`, `RemoteRepoState`, …).
 - `Route` covers Dashboard, Activity, Notifications, Search, Repositories, RemoteRepo{owner,name}, Templates, Issues, Pulls, Actions, Gists, Organizations, Profile{login}, Local, Branches, Stashes, History, GitHistory, Compare, Cloudflare, Workspace, Terminal, Editor, Settings. Routes serialise to a string so the last route can be restored on start-up (`restore_route`).
 - Async data is wrapped in `Load<T>` (`Idle | Loading | Ready(T) | Failed(String)`), which every screen renders uniformly (loading row, error block, empty state, or content).
-- Overlays are composed in `ui::shell::view` with Iced's `stack`: base screen → modal → palette → toasts. Issue detail and PR detail are full-window panels dispatched by `issues::overlay` / `pulls::overlay`; the remote file viewer/commit detail is stacked over the repository screen by `remote::overlay`.
+- Overlays are composed in `ui::shell::view` with Iced's `stack`: base screen → palette → modal → welcome tour → toasts. Issue detail and PR detail are full-window panels dispatched by `issues::overlay` / `pulls::overlay`; the remote file viewer/commit detail is stacked over the repository screen by `remote::overlay`.
 - Every account change calls `reset_account_scoped_state()` so data from one account never leaks into another session.
 
 ## 4. GitHub client (`src/github/`)
@@ -169,7 +170,11 @@ SQLite file at `%LOCALAPPDATA%\Patchwork\patchwork.db` (`util::db_path()`), open
 
 The interface takes inspiration from Google Material 3 while keeping Patchwork's brandmark and accent colors. `theme::Colors` provides layered tonal surfaces (`bg`, `surface`, `elevated`, `hover`, `active`), clear outlines (`border`, `border_strong`), primary and container tones (`accent`, `accent_hover`, `accent_soft`) and semantic colours. Light-theme accents are darkened until filled buttons and accent-colored text on tonal surfaces reach 4.5:1 contrast. `ui::style` defines the shape scale (`RADIUS_XS` 8 for chips, `RADIUS_SM` 12 for inputs, `RADIUS` 16 for cards, `RADIUS_MD` 24 for dialogs and pills) and the widget styles: filled, filled tonal, outlined (`ButtonKind::Outlined`) and text buttons, including pressed fills and neutral disabled fills; pill navigation and tab indicators with state layers; tonal cards; rounded search fields; and elevated dialogs. `ui::common` owns the button foreground colors because Iced child labels carry explicit colors, so disabled buttons use readable secondary text instead of relying on the style alone.
 
-`ui::common` exposes the shared page heading (large title with supporting line and trailing actions), cards, section blocks, inputs, tabs, badges, empty/error states and the modal frame. `ui::shell` composes the Material 3-style top app bar (clickable Home brand, back, pill search, tonal Commands button, round help/bell buttons, account chip), the navigation drawer (grouped destinations, active pill, open-repository chip, Settings footer and clickable Hide sidebar row), the status bar, toasts, and the breadcrumb shown when the sidebar is hidden. The Dashboard, sign-in screen, command palette and Settings navigation use the same shape and colour tokens.
+`ui::common` exposes the shared page heading (large title with supporting line and trailing actions), cards, section blocks, inputs, tabs, badges, empty/error states, the modal frame, tooltip-wrapped icon buttons and the repository owner mark (`repo_owner_mark`: the owner's cached avatar image, otherwise a Font Awesome users icon at the requested size). `ui::shell` composes the Material 3-style top app bar (clickable Home brand, back, pill search, tonal Commands button, round help/bell buttons, account chip, guest badge and **Sign in** button), the navigation drawer (Font Awesome Free Solid icons, grouped destinations, active pill, open-repository chip, Settings footer and clickable Hide sidebar row), the status bar, toasts, and the breadcrumb shown when the sidebar is hidden. The Dashboard, sign-in screen, command palette, welcome tour and Settings navigation use the same shape and colour tokens.
+
+`icons::icon` accepts both the original Patchwork stroke names (`"repo"`, `"search"`) and Font Awesome names prefixed with `fa-` (`"fa-house"`, `"fa-users"`). Font Awesome SVGs are embedded from `assets/icons/fontawesome/solid/` with `include_str!`; their root `viewBox` is kept and a `fill` colour is injected before caching, so each icon inherits the palette colour. Font Awesome Free 6.7.2 is by Fonticons, Inc. (icons CC BY 4.0); the license is in `assets/icons/fontawesome/LICENSE.txt`.
+
+The welcome tour lives in `ui::tutorial` with `TutorialState`/`TutorialMsg` in `state.rs`. `App::open_tutorial` shows it at step 0; `update::update_tutorial` handles Next/Back/Skip and saves `Settings.tutorial_done` when the user finishes or skips. It opens automatically after a first sign-in (`App::new` restores an existing session or `finish_sign_in` completes login) and every time `LoginMsg::ContinueAsGuest` enters guest mode. It can be reopened with `TutorialMsg::Open` from the Dashboard, Settings → About, or `CommandId::OpenTutorial` in the palette. While open, the keyboard handler gives the tour priority: arrows move, Enter advances and Esc closes; the overlay backdrop swallows mouse clicks. Repository search and repository card views start avatar downloads for returned owners in `update_search`/`update_repos`, and render `common::repo_owner_mark` (15 px in Search results, 16 px in repository cards).
 
 ## 13. Extension points
 

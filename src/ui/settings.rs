@@ -7,7 +7,7 @@ use crate::config::{
     DEFAULT_SHORTCUTS,
 };
 use crate::message::Message;
-use crate::state::{CommandId, Route, SettingsMsg, SettingsSection};
+use crate::state::{CommandId, Route, SettingsMsg, SettingsSection, TutorialMsg};
 use crate::theme::Colors;
 use crate::ui::common::{self, *};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
@@ -1194,6 +1194,13 @@ fn about_section<'a>(app: &'a App) -> El<'a> {
     let links = iced::widget::Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
+        .push(btn_icon(
+            c,
+            "fa-graduation-cap",
+            Some("Show welcome tour"),
+            Some(Message::Tutorial(TutorialMsg::Open)),
+            ButtonKind::Secondary,
+        ))
         .push(btn_icon(
             c,
             "file",

@@ -201,7 +201,7 @@ fn repo_panel<'a>(app: &'a App, load: &'a Load<Vec<Repo>>, empty_title: &str, em
                 Column::new()
                     .spacing(10)
                     .align_x(Alignment::Center)
-                    .push(empty(c, "repo", empty_title, empty_detail))
+                    .push(empty(c, "fa-folder-tree", empty_title, empty_detail))
                     .push(btn(c, "New repository", Some(Message::Repos(ReposMsg::OpenCreateRepo)), ButtonKind::Primary))
                     .into()
             } else if shown.is_empty() {
@@ -292,7 +292,7 @@ fn recent_panel(app: &App) -> El<'_> {
         let mut top = Row::new()
             .spacing(8)
             .align_y(Alignment::Center)
-            .push(icons::icon("repo", 16.0, c.accent))
+            .push(icons::icon("fa-users", 16.0, c.accent))
             .push(h3(c, recent.full_name.clone()))
             .push(badge(
                 c,
@@ -347,7 +347,7 @@ fn repo_card<'a>(app: &'a App, repo: &Repo, allow_clone: bool) -> El<'a> {
     let mut top = Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
-        .push(icons::icon("repo", 16.0, c.accent))
+        .push(repo_owner_mark(app, &repo.owner, 16.0, c.accent))
         .push(h3(c, repo.full_name.clone()))
         .push(badge(
             c,

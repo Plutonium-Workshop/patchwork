@@ -5,32 +5,74 @@
 
 use crate::app::App;
 use crate::message::Message;
-use crate::state::Route;
+use crate::state::{LoginMsg, Route, TutorialMsg, TUTORIAL_STEP_COUNT};
 use crate::ui::common::*;
 use crate::ui::style::ButtonKind;
+use iced::widget::text::Wrapping;
 use iced::widget::{container, Column, Row, Space};
-use iced::{Alignment, Background, Color, Length};
+use iced::{Alignment, Background, Border, Color, Length};
 
 pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;
     let cc = *c;
     let bg = if c.is_dark { Color::from_rgb8(0, 0, 0) } else { c.bg };
+    let guest = !app.signed_in() && app.login.guest;
 
     let actions = Row::new()
-        .spacing(12)
+        .spacing(10)
         .align_y(Alignment::Center)
-        .push(btn_lg(c, "Continue locally", Some(Message::Nav(Route::Local)), ButtonKind::Primary))
-        .push(btn_lg(c, "Continue with GitHub", Some(Message::Nav(Route::Repositories)), ButtonKind::Secondary))
-        .push(btn_lg(c, "Continue with Cloudflare", Some(Message::Nav(Route::Cloudflare)), ButtonKind::Outlined));
+        .push(btn_lg_icon(c, "fa-folder-open", "Continue locally", Some(Message::Nav(Route::Local)), ButtonKind::Primary))
+        .push(btn_lg_icon(c, "fa-folder-tree", "Continue with GitHub", Some(Message::Nav(Route::Repositories)), ButtonKind::Secondary))
+        .push(btn_lg_icon(c, "fa-cloud", "Continue with Cloudflare", Some(Message::Nav(Route::Cloudflare)), ButtonKind::Outlined));
 
-    let content = Column::new()
+    let mut content = Column::new()
         .spacing(0)
         .align_x(Alignment::Center)
         .push(wordmark(c.is_dark, 520.0))
-        .push(Space::new(Length::Shrink, Length::Fixed(26.0)))
+        .push(Space::new(Length::Shrink, Length::Fixed(22.0)))
         .push(text("Choose where to work").size(14).color(c.text_secondary))
-        .push(Space::new(Length::Shrink, Length::Fixed(28.0)))
-        .push(actions);
+        .push(Space::new(Length::Shrink, Length::Fixed(24.0)))
+        .push(actions)
+        .push(Space::new(Length::Shrink, Length::Fixed(10.0)))
+        .push(small(c, "Local Git works without an account. Sign in for GitHub tools."));
+
+    if guest {
+        content = content.push(Space::new(Length::Shrink, Length::Fixed(18.0)));
+        content = content.push(
+            container(
+                Row::new()
+                    .spacing(12)
+                    .align_y(Alignment::Center)
+                    .push(icons::icon("fa-user", 16.0, c.accent))
+                    .push(
+                        Column::new()
+                            .spacing(2)
+                            .width(Length::Fill)
+                            .push(text("You are browsing as a guest".to_string()).size(13).color(c.text).font(iced::Font { weight: iced::font::Weight::Semibold, ..iced::Font::DEFAULT }))
+                            .push(text("Local repositories and tools are ready to use. Sign in to add GitHub repositories, issues, pull requests and notifications.".to_string()).size(12).color(c.text_secondary).wrapping(Wrapping::Word)),
+                    )
+                    .push(btn(c, "Sign in", Some(Message::Login(LoginMsg::BackToLogin)), ButtonKind::Secondary)),
+            )
+            .width(Length::Fill)
+            .max_width(680.0)
+            .padding([12, 16])
+            .style(move |_t| container::Style {
+                background: Some(Background::Color(cc.surface)),
+                border: Border { color: cc.border, width: 1.0, radius: 16.0.into() },
+                ..container::Style::default()
+            }),
+        );
+    }
+
+    content = content.push(Space::new(Length::Shrink, Length::Fixed(16.0)));
+    let tour_label = format!("New here? Take the {TUTORIAL_STEP_COUNT}-step tour");
+    content = content.push(btn_icon(
+        c,
+        "fa-graduation-cap",
+        Some(tour_label.as_str()),
+        Some(Message::Tutorial(TutorialMsg::Open)),
+        ButtonKind::Ghost,
+    ));
 
     container(content)
         .width(Length::Fill)

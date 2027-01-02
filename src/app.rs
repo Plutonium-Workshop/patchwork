@@ -40,6 +40,7 @@ pub struct App {
     pub route_history: Vec<Route>,
     pub sidebar_visible: bool,
     pub palette: PaletteState,
+    pub tutorial: TutorialState,
     pub global_search: String,
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
@@ -206,6 +207,7 @@ impl App {
             route_history: Vec::new(),
             sidebar_visible: true,
             palette: PaletteState::default(),
+            tutorial: TutorialState::default(),
             global_search: String::new(),
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -259,6 +261,7 @@ impl App {
             pending_terminal_notice: false,
         };
         app.sidebar_visible = app.settings.sidebar_visible;
+        app.maybe_open_tutorial_after_sign_in();
         app.templates.local_dest = app.settings.clone_dir.clone();
         app.terminals.preferred_shell = app.settings.terminal_shell.clone();
         app.terminals.workspace_shell = if app.workspace.shell_override.trim().is_empty() { None } else { Some(app.workspace.shell_override.clone()) };
@@ -296,6 +299,20 @@ impl App {
             Some(Load::Ready(handle)) => Some(handle.clone()),
             _ => None,
         }
+    }
+
+    /// Starts avatar downloads for the owners of the given repositories (cached URLs are skipped).
+    pub(crate) fn ensure_repo_avatars(&mut self, repos: &[crate::github::types::Repo]) -> Task<Message> {
+        let urls: Vec<String> = repos
+            .iter()
+            .map(|r| r.owner.avatar_url.clone())
+            .filter(|u| !u.trim().is_empty())
+            .collect();
+        let mut tasks: Vec<Task<Message>> = Vec::new();
+        for url in urls {
+            tasks.push(self.ensure_avatar(&url));
+        }
+        Task::batch(tasks)
     }
 
     /// Starts a public, unauthenticated download of an avatar image if it is not cached yet.
@@ -378,6 +395,28 @@ impl App {
     pub fn open_modal(&mut self, modal: Modal) {
         self.modal = Some(modal);
         self.anim.begin_modal();
+    }
+
+    /// Opens the welcome tour at its first step. Guests get a small sign-in hint in the GitHub step.
+    pub fn open_tutorial(&mut self, from_guest: bool) {
+        self.tutorial.open = true;
+        self.tutorial.step = 0;
+        self.tutorial.is_guest = from_guest;
+    }
+
+    /// Auto-opens the tour once for a signed-in user who has not finished or skipped it yet.
+    /// Called on startup, sign-in, account switch and automatic account fallback.
+    pub fn maybe_open_tutorial_after_sign_in(&mut self) {
+        if self.signed_in() && !self.settings.tutorial_done {
+            self.open_tutorial(false);
+        }
+    }
+
+    /// Resets the tour overlay without changing the saved completion flag.
+    pub fn close_tutorial(&mut self) {
+        self.tutorial.open = false;
+        self.tutorial.step = 0;
+        self.tutorial.is_guest = false;
     }
 
     /// Closes the open modal and keeps a short snapshot so it can fade out smoothly.
@@ -737,6 +776,7 @@ impl App {
         // App actions
         add("Refresh current view", "F5", "refresh", "Actions", CommandId::Refresh);
         add("Keyboard shortcuts", "Ctrl+/", "help", "Actions", CommandId::OpenSettingsSection(SettingsSection::Shortcuts));
+        add("Show welcome tour", "", "fa-graduation-cap", "Help", CommandId::OpenTutorial);
         add("Toggle sidebar", "Ctrl+B", "panels", "Actions", CommandId::ToggleSidebar);
         add("Open local repository…", "Ctrl+O", "folder-open", "Actions", CommandId::OpenRepository);
         add("New terminal session", "Ctrl+Shift+T", "terminal", "Actions", CommandId::NewTerminal);
@@ -919,6 +959,7 @@ impl App {
                 Task::none()
             }
             Message::Palette(msg) => self.update_palette(msg),
+            Message::Tutorial(msg) => self.update_tutorial(msg),
             Message::GlobalSearchChanged(q) => {
                 self.global_search = q;
                 Task::none()
