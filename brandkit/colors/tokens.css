@@ -1,0 +1,168 @@
+/* Patchwork design tokens · brand kit 1.0
+   Mirrors src/theme.rs. Defaults: Patchwork Dark + Mint accent.
+   Use data-theme="light" with an optional data-accent="sky|violet|amber|rose". */
+:root {
+  /* Brand */
+  --pw-mint: #9CD3C0;
+  --pw-mint-hover: #AEDBCB;
+  --pw-warm-white: #F2F1F1;
+  --pw-ink: #101615;
+  --pw-mint-deep: #6C9285;
+  --pw-night: #0C1211;
+  --pw-canvas: #F3F8F5;
+  --pw-deep-pine: #517066;
+
+  /* Fonts */
+  --pw-font-ui: "Segoe UI", "Inter", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --pw-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", monospace;
+
+  /* Shape */
+  --pw-radius-card: 16px;
+  --pw-radius-control: 10px;
+  --pw-radius-pill: 999px;
+  --pw-focus-ring: 0 0 0 2px var(--pw-night), 0 0 0 4px var(--pw-accent);
+
+  /* Patchwork Dark theme (default) */
+  --pw-bg: #0C1211;
+  --pw-surface: #161D1B;
+  --pw-surface-elevated: #1F2725;
+  --pw-surface-hover: #25302D;
+  --pw-surface-active: #2E3A36;
+  --pw-border: #2D3432;
+  --pw-border-strong: #454A49;
+  --pw-input-bg: #222826;
+  --pw-text: #E7EFEB;
+  --pw-text-secondary: #B4C0BC;
+  --pw-text-muted: #84938E;
+  --pw-text-on-accent: #071410;
+  --pw-accent: #9CD3C0;
+  --pw-accent-hover: #AEDBCB;
+  --pw-accent-soft: rgba(156, 211, 192, 0.16);
+  --pw-success: #86D9A4;
+  --pw-danger: #FFB4AB;
+  --pw-warning: #F2C46B;
+  --pw-info: #A6C8FF;
+  --pw-purple: #D3BCFF;
+  --pw-selection: #31443F;
+  --pw-tooltip-bg: #2D3432;
+  --pw-overlay: rgba(0, 0, 0, 0.62);
+
+  /* Editor diff colors (dark) */
+  --pw-editor-add-bg: #12301F;
+  --pw-editor-add-fg: #9BE6B4;
+  --pw-editor-del-bg: #3B1E1E;
+  --pw-editor-del-fg: #FFB4AB;
+  --pw-editor-hunk-bg: #172E38;
+  --pw-editor-hunk-fg: #A3CDD8;
+  color-scheme: dark;
+}
+
+/* Patchwork Light theme */
+[data-theme="light"] {
+  --pw-bg: #F3F8F5;
+  --pw-surface: #FFFFFF;
+  --pw-surface-elevated: #FFFFFF;
+  --pw-surface-hover: #EAF2EE;
+  --pw-surface-active: #DDE9E3;
+  --pw-border: #D4E0DA;
+  --pw-border-strong: #B5C7BF;
+  --pw-input-bg: #EEF5F1;
+  --pw-text: #131C19;
+  --pw-text-secondary: #45534E;
+  --pw-text-muted: #5E6E68;
+  --pw-text-on-accent: #FFFFFF;
+  --pw-accent: #517066;
+  --pw-accent-hover: #47635A;
+  --pw-accent-soft: rgba(81, 112, 102, 0.14);
+  --pw-success: #1E7A50;
+  --pw-danger: #B3261E;
+  --pw-warning: #946200;
+  --pw-info: #2D5BB8;
+  --pw-purple: #6750A4;
+  --pw-selection: #D2DAD7;
+  --pw-tooltip-bg: #1B2220;
+  --pw-overlay: rgba(13, 20, 18, 0.42);
+
+  /* Editor diff colors (light) */
+  --pw-editor-add-bg: #DDF3E4;
+  --pw-editor-add-fg: #175C33;
+  --pw-editor-del-bg: #FBE5E4;
+  --pw-editor-del-fg: #8C1D18;
+  --pw-editor-hunk-bg: #E2EEF7;
+  --pw-editor-hunk-fg: #28566F;
+  color-scheme: light;
+  --pw-focus-ring: 0 0 0 2px #FFFFFF, 0 0 0 4px var(--pw-accent);
+}
+
+/* Alternate dark canvases: surface roles only, other roles come from Patchwork Dark */
+[data-theme="midnight"] {
+  --pw-bg: #000000;
+  --pw-surface: #0D1312;
+  --pw-surface-elevated: #161D1B;
+  --pw-surface-hover: #1C2522;
+  --pw-surface-active: #25302C;
+}
+
+[data-theme="graphite"] {
+  --pw-bg: #101213;
+  --pw-surface: #191C1D;
+  --pw-surface-elevated: #222627;
+  --pw-surface-hover: #282D2E;
+  --pw-surface-active: #303637;
+}
+
+/* Accent: Sky (dark theme) */
+[data-accent="sky"] {
+  --pw-accent: #7AB8FF;
+  --pw-accent-hover: #92C5FF;
+  --pw-accent-soft: rgba(122, 184, 255, 0.16);
+  --pw-selection: #293D4F;
+}
+[data-theme="light"][data-accent="sky"] {
+  --pw-accent: #406384;
+  --pw-accent-hover: #385774;
+  --pw-accent-soft: rgba(64, 99, 132, 0.14);
+  --pw-selection: #CDD6DF;
+}
+
+/* Accent: Violet (dark theme) */
+[data-accent="violet"] {
+  --pw-accent: #B69CF5;
+  --pw-accent-hover: #C3AEF7;
+  --pw-accent-soft: rgba(182, 156, 245, 0.16);
+  --pw-selection: #38364C;
+}
+[data-theme="light"][data-accent="violet"] {
+  --pw-accent: #5D567F;
+  --pw-accent-hover: #524C70;
+  --pw-accent-soft: rgba(93, 86, 127, 0.14);
+  --pw-selection: #D5D3DE;
+}
+
+/* Accent: Amber (dark theme) */
+[data-accent="amber"] {
+  --pw-accent: #E8B45A;
+  --pw-accent-hover: #ECC278;
+  --pw-accent-soft: rgba(232, 180, 90, 0.16);
+  --pw-selection: #453C24;
+}
+[data-theme="light"][data-accent="amber"] {
+  --pw-accent: #756135;
+  --pw-accent-hover: #67552F;
+  --pw-accent-soft: rgba(117, 97, 53, 0.14);
+  --pw-selection: #DBD6CA;
+}
+
+/* Accent: Rose (dark theme) */
+[data-accent="rose"] {
+  --pw-accent: #F28CA0;
+  --pw-accent-hover: #F4A1B1;
+  --pw-accent-soft: rgba(242, 140, 160, 0.16);
+  --pw-selection: #483236;
+}
+[data-theme="light"][data-accent="rose"] {
+  --pw-accent: #7A4E56;
+  --pw-accent-hover: #6B454C;
+  --pw-accent-soft: rgba(122, 78, 86, 0.14);
+  --pw-selection: #DCD1D3;
+}

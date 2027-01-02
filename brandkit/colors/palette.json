@@ -1,0 +1,219 @@
+{
+  "name": "Patchwork",
+  "kitVersion": "1.0",
+  "source": "Tokens mirror src/theme.rs. Light-theme accents are mixed 52% toward #0B1512 so filled controls and accent text meet 4.5:1 contrast.",
+  "brand": {
+    "mint": {
+      "hex": "#9CD3C0",
+      "rgb": [
+        156,
+        211,
+        192
+      ],
+      "role": "Primary brand accent"
+    },
+    "mintHover": {
+      "hex": "#AEDBCB",
+      "rgb": [
+        174,
+        219,
+        203
+      ],
+      "role": "Mint hover on dark surfaces"
+    },
+    "warmWhite": {
+      "hex": "#F2F1F1",
+      "rgb": [
+        242,
+        241,
+        241
+      ],
+      "role": "Logo artwork on dark surfaces"
+    },
+    "ink": {
+      "hex": "#101615",
+      "rgb": [
+        16,
+        22,
+        21
+      ],
+      "role": "Logo artwork on light surfaces"
+    },
+    "mintDeep": {
+      "hex": "#6C9285",
+      "rgb": [
+        108,
+        146,
+        133
+      ],
+      "role": "Mint artwork on light surfaces"
+    },
+    "deepPine": {
+      "hex": "#517066",
+      "rgb": [
+        81,
+        112,
+        102
+      ],
+      "role": "Light-theme Mint accent for accent text and filled controls"
+    },
+    "night": {
+      "hex": "#0C1211",
+      "rgb": [
+        12,
+        18,
+        17
+      ],
+      "role": "Default dark canvas"
+    },
+    "canvas": {
+      "hex": "#F3F8F5",
+      "rgb": [
+        243,
+        248,
+        245
+      ],
+      "role": "Default light canvas"
+    }
+  },
+  "accents": {
+    "mint": {
+      "dark": "#9CD3C0",
+      "light": "#517066",
+      "darkHover": "#AEDBCB",
+      "lightHover": "#47635A",
+      "darkSoft": "rgba(156, 211, 192, 0.16)",
+      "lightSoft": "rgba(81, 112, 102, 0.14)",
+      "darkSelection": "#31443F",
+      "lightSelection": "#D2DAD7"
+    },
+    "sky": {
+      "dark": "#7AB8FF",
+      "light": "#406384",
+      "darkHover": "#92C5FF",
+      "lightHover": "#385774",
+      "darkSoft": "rgba(122, 184, 255, 0.16)",
+      "lightSoft": "rgba(64, 99, 132, 0.14)",
+      "darkSelection": "#293D4F",
+      "lightSelection": "#CDD6DF"
+    },
+    "violet": {
+      "dark": "#B69CF5",
+      "light": "#5D567F",
+      "darkHover": "#C3AEF7",
+      "lightHover": "#524C70",
+      "darkSoft": "rgba(182, 156, 245, 0.16)",
+      "lightSoft": "rgba(93, 86, 127, 0.14)",
+      "darkSelection": "#38364C",
+      "lightSelection": "#D5D3DE"
+    },
+    "amber": {
+      "dark": "#E8B45A",
+      "light": "#756135",
+      "darkHover": "#ECC278",
+      "lightHover": "#67552F",
+      "darkSoft": "rgba(232, 180, 90, 0.16)",
+      "lightSoft": "rgba(117, 97, 53, 0.14)",
+      "darkSelection": "#453C24",
+      "lightSelection": "#DBD6CA"
+    },
+    "rose": {
+      "dark": "#F28CA0",
+      "light": "#7A4E56",
+      "darkHover": "#F4A1B1",
+      "lightHover": "#6B454C",
+      "darkSoft": "rgba(242, 140, 160, 0.16)",
+      "lightSoft": "rgba(122, 78, 86, 0.14)",
+      "darkSelection": "#483236",
+      "lightSelection": "#DCD1D3"
+    }
+  },
+  "themes": {
+    "dark": {
+      "name": "Patchwork Dark",
+      "bg": "#0C1211",
+      "surface": "#161D1B",
+      "elevated": "#1F2725",
+      "hover": "#25302D",
+      "active": "#2E3A36",
+      "border": "#2D3432",
+      "borderStrong": "#454A49",
+      "inputBg": "#222826",
+      "text": "#E7EFEB",
+      "textSecondary": "#B4C0BC",
+      "textMuted": "#84938E",
+      "textOnAccent": "#071410",
+      "accent": "#9CD3C0",
+      "accentHover": "#AEDBCB",
+      "accentSoft": "rgba(156, 211, 192, 0.16)",
+      "success": "#86D9A4",
+      "danger": "#FFB4AB",
+      "warning": "#F2C46B",
+      "info": "#A6C8FF",
+      "purple": "#D3BCFF",
+      "selection": "#31443F",
+      "tooltipBg": "#2D3432",
+      "overlay": "rgba(0, 0, 0, 0.62)"
+    },
+    "light": {
+      "name": "Patchwork Light",
+      "bg": "#F3F8F5",
+      "surface": "#FFFFFF",
+      "elevated": "#FFFFFF",
+      "hover": "#EAF2EE",
+      "active": "#DDE9E3",
+      "border": "#D4E0DA",
+      "borderStrong": "#B5C7BF",
+      "inputBg": "#EEF5F1",
+      "text": "#131C19",
+      "textSecondary": "#45534E",
+      "textMuted": "#5E6E68",
+      "textOnAccent": "#FFFFFF",
+      "accent": "#517066",
+      "accentHover": "#47635A",
+      "accentSoft": "rgba(81, 112, 102, 0.14)",
+      "success": "#1E7A50",
+      "danger": "#B3261E",
+      "warning": "#946200",
+      "info": "#2D5BB8",
+      "purple": "#6750A4",
+      "selection": "#D2DAD7",
+      "tooltipBg": "#1B2220",
+      "overlay": "rgba(13, 20, 18, 0.42)"
+    },
+    "midnight": {
+      "name": "Midnight",
+      "bg": "#000000",
+      "surface": "#0D1312",
+      "elevated": "#161D1B",
+      "hover": "#1C2522",
+      "active": "#25302C"
+    },
+    "graphite": {
+      "name": "Graphite",
+      "bg": "#101213",
+      "surface": "#191C1D",
+      "elevated": "#222627",
+      "hover": "#282D2E",
+      "active": "#303637"
+    }
+  },
+  "editor": {
+    "dark": {
+      "addBg": "#12301F",
+      "addFg": "#9BE6B4",
+      "delBg": "#3B1E1E",
+      "delFg": "#FFB4AB",
+      "hunkBg": "#172E38",
+      "hunkFg": "#A3CDD8"
+    },
+    "light": {
+      "addBg": "#DDF3E4",
+      "addFg": "#175C33",
+      "delBg": "#FBE5E4",
+      "delFg": "#8C1D18",
+      "hunkBg": "#E2EEF7",
+      "hunkFg": "#28566F"
+    }
+  }
+}
