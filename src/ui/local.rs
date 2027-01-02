@@ -678,6 +678,31 @@ fn commit_box<'a>(app: &'a App, status: &RepoStatus) -> El<'a> {
     card_pad(c, col)
 }
 
+/// Number of rows shown and hidden for a Local changes list.
+fn change_window(total: usize, limit: usize) -> (usize, usize) {
+    let shown = total.min(limit);
+    (shown, total.saturating_sub(shown))
+}
+
+fn load_more_row<'a>(c: &Colors, shown: usize, total: usize, msg: LocalMsg) -> El<'a> {
+    container(
+        Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(hfill())
+            .push(btn_sm(
+                c,
+                &format!("Load more ({} of {} shown)", shown, total),
+                Some(lmsg(msg)),
+                ButtonKind::Secondary,
+            ))
+            .push(hfill()),
+    )
+    .padding([2, 0])
+    .width(Length::Fill)
+    .into()
+}
+
 fn changes_tab<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
     let mut col = Column::new().spacing(12).width(Length::Fill);
@@ -696,9 +721,13 @@ fn changes_tab<'a>(app: &'a App) -> El<'a> {
 
     let conflicted = status.conflicted();
     if !conflicted.is_empty() {
+        let (shown, hidden) = change_window(conflicted.len(), app.local.conflict_limit);
         let mut list = Column::new().spacing(6).width(Length::Fill);
-        for f in &conflicted {
+        for &f in conflicted.iter().take(shown) {
             list = list.push(conflict_row(c, f));
+        }
+        if hidden > 0 {
+            list = list.push(load_more_row(c, shown, conflicted.len(), LocalMsg::LoadMoreConflicts));
         }
         col = col.push(section(c, &format!("Conflicts ({})", conflicted.len()), None, list.into()));
     }
@@ -723,8 +752,12 @@ fn changes_tab<'a>(app: &'a App) -> El<'a> {
             .push(btn_sm(c, "View all", Some(lmsg(LocalMsg::SelectAllDiff { staged: true })), ButtonKind::Ghost))
             .push(btn_sm(c, "Unstage all", Some(lmsg(LocalMsg::UnstageAll)), ButtonKind::Secondary));
         let mut list = Column::new().spacing(6).width(Length::Fill).push(head);
-        for f in &staged {
+        let (shown, hidden) = change_window(staged.len(), app.local.staged_limit);
+        for &f in staged.iter().take(shown) {
             list = list.push(change_row(c, f, true));
+        }
+        if hidden > 0 {
+            list = list.push(load_more_row(c, shown, staged.len(), LocalMsg::LoadMoreStaged));
         }
         col = col.push(card_pad(c, list));
     }
@@ -747,8 +780,12 @@ fn changes_tab<'a>(app: &'a App) -> El<'a> {
             ))
             .push(btn_sm(c, "Discard all", Some(lmsg(LocalMsg::DiscardAll)), ButtonKind::Danger));
         let mut list = Column::new().spacing(6).width(Length::Fill).push(head);
-        for f in &unstaged {
+        let (shown, hidden) = change_window(unstaged.len(), app.local.unstaged_limit);
+        for &f in unstaged.iter().take(shown) {
             list = list.push(change_row(c, f, false));
+        }
+        if hidden > 0 {
+            list = list.push(load_more_row(c, shown, unstaged.len(), LocalMsg::LoadMoreUnstaged));
         }
         col = col.push(card_pad(c, list));
     }
@@ -1123,7 +1160,8 @@ fn identity_tab<'a>(app: &'a App) -> El<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::picker_options;
+    use super::{change_window, picker_options};
+    use crate::state::CHANGES_PAGE_SIZE;
 
     fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
         items.iter().map(|(name, path)| (name.to_string(), path.to_string())).collect()
@@ -1169,6 +1207,31 @@ mod tests {
         let options = picker_options(&repos, current);
         assert_eq!(options.len(), 1);
         assert_eq!(options[0].label, "patchwork");
+    }
+
+    #[test]
+    fn changes_list_shows_ten_then_load_more_adds_ten() {
+        assert_eq!(CHANGES_PAGE_SIZE, 10);
+        assert_eq!(change_window(0, 10), (0, 0));
+        assert_eq!(change_window(7, 10), (7, 0));
+        assert_eq!(change_window(10, 10), (10, 0));
+        assert_eq!(change_window(11, 10), (10, 1));
+        assert_eq!(change_window(25, 20), (20, 5));
+        assert_eq!(change_window(25, 30), (25, 0));
+
+        // Clicking Load more grows the limit by 10 until every file is shown.
+        let total = 25;
+        let mut limit = CHANGES_PAGE_SIZE;
+        let mut steps = Vec::new();
+        loop {
+            let (shown, hidden) = change_window(total, limit);
+            steps.push(shown);
+            if hidden == 0 {
+                break;
+            }
+            limit += CHANGES_PAGE_SIZE;
+        }
+        assert_eq!(steps, vec![10, 20, 25]);
     }
 
     #[test]

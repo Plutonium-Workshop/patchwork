@@ -680,6 +680,9 @@ impl App {
     pub fn open_local_repo(&mut self, path: PathBuf, navigate: bool) -> Task<Message> {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repository".into());
         self.local.current = Some(LocalRepo { path: path.clone(), name: name.clone() });
+        self.local.staged_limit = CHANGES_PAGE_SIZE;
+        self.local.unstaged_limit = CHANGES_PAGE_SIZE;
+        self.local.conflict_limit = CHANGES_PAGE_SIZE;
         self.terminal_ui.cwd = path.clone();
         self.history.loaded_for = None;
         self.compare.repo_path = None;

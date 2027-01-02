@@ -2002,6 +2002,9 @@ pub struct LocalRepo {
     pub name: String,
 }
 
+/// Number of changed files a Local changes list shows before **Load more**.
+pub const CHANGES_PAGE_SIZE: usize = 10;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalTab {
     Changes,
@@ -2070,6 +2073,10 @@ pub struct LocalState {
     pub branch_track_value: String,
     pub stash_message: String,
     pub stash_include_untracked: bool,
+    /// How many files each Local changes list shows before **Load more** is pressed.
+    pub staged_limit: usize,
+    pub unstaged_limit: usize,
+    pub conflict_limit: usize,
 }
 
 impl Default for LocalState {
@@ -2104,6 +2111,9 @@ impl Default for LocalState {
             branch_track_value: String::new(),
             stash_message: String::new(),
             stash_include_untracked: true,
+            staged_limit: CHANGES_PAGE_SIZE,
+            unstaged_limit: CHANGES_PAGE_SIZE,
+            conflict_limit: CHANGES_PAGE_SIZE,
         }
     }
 }
@@ -2126,6 +2136,9 @@ pub enum LocalMsg {
     RemoveRepo(String),
     TogglePin(String),
     SetTab(LocalTab),
+    LoadMoreStaged,
+    LoadMoreUnstaged,
+    LoadMoreConflicts,
     Refresh,
     StatusLoaded(Result<RepoStatus, String>),
     BranchesLoaded(Result<Vec<BranchInfo>, String>),

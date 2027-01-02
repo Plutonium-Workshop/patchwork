@@ -625,8 +625,18 @@ impl Git {
     }
 
     pub fn publish_branch(&self, name: &str) -> Result<String, GitError> {
-        let out = self.run(&["push", "-u", "origin", name])?;
-        Ok(String::from_utf8_lossy(&out).trim().to_string())
+        let name = validate_ref_arg("branch", name)?;
+        match self.push_branch(name, true, false) {
+            SyncOutcome::Success { output } => {
+                if output.contains("Chain push") {
+                    Ok(output)
+                } else {
+                    Ok(format!("Published branch {name} to origin."))
+                }
+            }
+            SyncOutcome::Failed { output } => Err(GitError::new(output)),
+            SyncOutcome::Conflicts { output, .. } => Err(GitError::new(output)),
+        }
     }
 
     /// Points `branch` at `upstream` (for example `origin/main`).
@@ -652,6 +662,11 @@ impl Git {
             Ok(b) => b,
             Err(e) => return SyncOutcome::Failed { output: e.0 },
         };
+        if !force_with_lease {
+            if let Some(outcome) = self.try_chain_push("origin", branch, branch, set_upstream, &ChainPushLimits::default()) {
+                return outcome;
+            }
+        }
         let mut args: Vec<&str> = vec!["push"];
         if force_with_lease {
             args.push("--force-with-lease");
@@ -737,6 +752,25 @@ impl Git {
     }
 
     pub fn push(&self, set_upstream: bool, force_with_lease: bool, tags: bool) -> Result<SyncOutcome, GitError> {
+        if !force_with_lease && !tags {
+            if let Some(current) = self.current_branch() {
+                if let Ok(branch) = validate_ref_arg("branch", &current) {
+                    let dest = if set_upstream {
+                        Some(branch.to_string())
+                    } else {
+                        match self.upstream_destination(branch) {
+                            Some((remote, dest)) if remote == "origin" && dest == branch => Some(dest),
+                            _ => None,
+                        }
+                    };
+                    if let Some(dest) = dest {
+                        if let Some(outcome) = self.try_chain_push("origin", branch, &dest, set_upstream, &ChainPushLimits::default()) {
+                            return Ok(outcome);
+                        }
+                    }
+                }
+            }
+        }
         let mut args: Vec<String> = vec!["push".into()];
         if set_upstream {
             args.push("-u".into());
@@ -751,6 +785,368 @@ impl Git {
         }
         let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         Ok(self.sync_outcome(&refs))
+    }
+
+    // ---------- Chain push for giant commits ----------
+
+    /// Branch and branch name tracked by `branch` on a remote, for example ("origin", "main").
+    fn upstream_destination(&self, branch: &str) -> Option<(String, String)> {
+        let out = self
+            .run(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{branch}@{{upstream}}")])
+            .ok()?;
+        let text = String::from_utf8_lossy(&out).trim().to_string();
+        let (remote, dest) = text.split_once('/')?;
+        if remote.is_empty() || dest.is_empty() {
+            return None;
+        }
+        Some((remote.to_string(), dest.to_string()))
+    }
+
+    fn commit_parents(&self, sha: &str) -> Option<Vec<String>> {
+        let out = self.run(&["rev-list", "--parents", "-n", "1", sha]).ok()?;
+        let text = String::from_utf8_lossy(&out);
+        let mut parts = text.split_whitespace();
+        let first = parts.next()?;
+        if !first.eq_ignore_ascii_case(sha) {
+            return None;
+        }
+        Some(parts.map(|s| s.to_string()).collect())
+    }
+
+    /// Commits reachable from `branch` that the remote does not have yet, oldest first.
+    fn unpushed_commits(&self, remote: &str, branch: &str) -> Option<Vec<String>> {
+        let out = self
+            .run(&["ls-remote", "--heads", remote, &format!("refs/heads/{branch}")])
+            .ok()?;
+        let text = String::from_utf8_lossy(&out);
+        let wanted = format!("refs/heads/{branch}");
+        let remote_tip = text.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            let sha = fields.next()?;
+            let name = fields.next()?;
+            (name == wanted && is_full_oid(sha)).then(|| sha.to_string())
+        });
+        let out = match remote_tip {
+            Some(tip) => self.run(&["rev-list", "--reverse", "--topo-order", &format!("{tip}..{branch}")]).ok()?,
+            None => {
+                let not = format!("--remotes={remote}");
+                self.run(&["rev-list", "--reverse", "--topo-order", branch, "--not", &not]).ok()?
+            }
+        };
+        let text = String::from_utf8_lossy(&out);
+        Some(text.split_whitespace().filter(|s| is_full_oid(s)).map(|s| s.to_string()).collect())
+    }
+
+    fn commit_changes(&self, parent: Option<&str>, commit: &str) -> Result<Vec<RawChange>, GitError> {
+        let out = match parent {
+            Some(p) => self.run(&["diff-tree", "-r", "--raw", "--no-renames", "-z", "--no-commit-id", p, commit])?,
+            None => self.run(&["diff-tree", "-r", "--raw", "--no-renames", "-z", "--no-commit-id", "--root", commit])?,
+        };
+        let mut changes = parse_raw_diff(&out)?;
+        self.fill_change_sizes(&mut changes)?;
+        Ok(changes)
+    }
+
+    fn fill_change_sizes(&self, changes: &mut [RawChange]) -> Result<(), GitError> {
+        use std::collections::{HashMap, HashSet};
+        let shas: Vec<String> = {
+            let mut seen: HashSet<&str> = HashSet::new();
+            let mut out = Vec::new();
+            for c in changes.iter() {
+                if !c.delete && seen.insert(c.new_sha.as_str()) {
+                    out.push(c.new_sha.clone());
+                }
+            }
+            out
+        };
+        if shas.is_empty() {
+            return Ok(());
+        }
+        let mut input = String::new();
+        for sha in &shas {
+            input.push_str(sha);
+            input.push('\n');
+        }
+        let out = self.run_stdin(&["cat-file", "--batch-check=%(objecttype) %(objectsize)"], input.as_bytes())?;
+        let text = String::from_utf8_lossy(&out);
+        let mut sizes: HashMap<&str, u64> = HashMap::new();
+        for (sha, line) in shas.iter().zip(text.lines()) {
+            let mut fields = line.split_whitespace();
+            let kind = fields.next().unwrap_or("");
+            let size = fields.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            if kind == "blob" || kind == "commit" {
+                sizes.insert(sha.as_str(), size);
+            }
+        }
+        for c in changes.iter_mut() {
+            if !c.delete {
+                c.size = sizes.get(c.new_sha.as_str()).copied().unwrap_or(0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs chain pushing when the unpushed commits include a giant commit.
+    /// Returns None when a normal push should run instead.
+    fn try_chain_push(
+        &self,
+        remote: &str,
+        local_branch: &str,
+        dest_branch: &str,
+        set_upstream: bool,
+        limits: &ChainPushLimits,
+    ) -> Option<SyncOutcome> {
+        let commits = self.unpushed_commits(remote, local_branch)?;
+        if commits.is_empty() {
+            return None;
+        }
+        let mut steps: Vec<ChainStep> = Vec::with_capacity(commits.len());
+        let mut has_giant = false;
+        for sha in &commits {
+            let parents = self.commit_parents(sha)?;
+            if parents.len() > 1 {
+                // Merge commits are sent with the normal push.
+                steps.push(ChainStep::Normal(sha.clone()));
+                continue;
+            }
+            let parent = parents.first().cloned();
+            let changes = self.commit_changes(parent.as_deref(), sha).ok()?;
+            let total_bytes: u64 = changes.iter().map(|c| c.size).sum();
+            if is_chain_giant(changes.len(), total_bytes, limits) {
+                has_giant = true;
+                steps.push(ChainStep::Giant { commit: sha.clone(), parent, changes });
+            } else {
+                steps.push(ChainStep::Normal(sha.clone()));
+            }
+        }
+        if !has_giant {
+            return None;
+        }
+        Some(scrub_sync_outcome(self.execute_chain_plan(remote, local_branch, dest_branch, &steps, set_upstream, limits)))
+    }
+
+    fn execute_chain_plan(
+        &self,
+        remote: &str,
+        local_branch: &str,
+        dest_branch: &str,
+        steps: &[ChainStep],
+        set_upstream: bool,
+        limits: &ChainPushLimits,
+    ) -> SyncOutcome {
+        let mut outputs: Vec<String> = Vec::new();
+        let mut pending_last: Option<&str> = None;
+        let total = steps.len();
+        for (idx, step) in steps.iter().enumerate() {
+            match step {
+                ChainStep::Normal(sha) => pending_last = Some(sha.as_str()),
+                ChainStep::Giant { commit, parent, changes } => {
+                    if let Some(last) = pending_last.take() {
+                        if let Err(msg) = self.push_real_commit(remote, dest_branch, last, false) {
+                            return SyncOutcome::Failed { output: msg };
+                        }
+                    }
+                    let last_step = idx + 1 == total;
+                    let source = if last_step { local_branch } else { commit.as_str() };
+                    match self.chain_push_commit(remote, dest_branch, source, commit, parent.as_deref(), changes, set_upstream && last_step, limits) {
+                        Ok(line) => outputs.push(line),
+                        Err(msg) => return SyncOutcome::Failed { output: msg },
+                    }
+                }
+            }
+        }
+        if pending_last.is_some() {
+            if let Err(msg) = self.push_real_commit(remote, dest_branch, local_branch, set_upstream) {
+                return SyncOutcome::Failed { output: msg };
+            }
+        }
+        SyncOutcome::Success { output: outputs.join("\n") }
+    }
+
+    fn push_real_commit(&self, remote: &str, dest_branch: &str, source: &str, set_upstream: bool) -> Result<(), String> {
+        let mut args: Vec<&str> = vec!["push"];
+        if set_upstream {
+            args.push("-u");
+        }
+        args.push(remote);
+        let spec = format!("{source}:refs/heads/{dest_branch}");
+        args.push(&spec);
+        let (ok, text) = self.try_run(&args);
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("Push failed: {}", redact_url_credentials(text.trim())))
+        }
+    }
+
+    /// Uploads a giant commit's new files in size-limited bursts through a temporary branch,
+    /// then pushes the real commit (which is now tiny for the remote) and deletes the branch.
+    #[allow(clippy::too_many_arguments)]
+    fn chain_push_commit(
+        &self,
+        remote: &str,
+        dest_branch: &str,
+        source: &str,
+        commit: &str,
+        parent: Option<&str>,
+        changes: &[RawChange],
+        set_upstream: bool,
+        limits: &ChainPushLimits,
+    ) -> Result<String, String> {
+        let commit_tree = self
+            .rev_parse(&format!("{commit}^{{tree}}"))
+            .ok_or_else(|| "Could not read the commit tree for the chain push.".to_string())?;
+        let bursts = plan_chain_bursts(changes, limits.max_burst_bytes);
+        if bursts.is_empty() {
+            return Err("The commit has no file changes to chain push.".into());
+        }
+        let index_path = std::env::temp_dir().join(format!(
+            "patchwork-chain-index-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let index_file = index_path.to_string_lossy().into_owned();
+        let built = (|| -> Result<(String, Vec<String>), GitError> {
+            let base_commit = match parent {
+                Some(p) => {
+                    self.run_env(&["read-tree", p], &[("GIT_INDEX_FILE", index_file.as_str())])?;
+                    p.to_string()
+                }
+                None => {
+                    let empty_tree = String::from_utf8_lossy(&self.run_stdin(&["mktree"], b"")?).trim().to_string();
+                    let base = self.commit_tree_patchwork(&empty_tree, None, "Patchwork chain push base")?;
+                    self.run_env(&["read-tree", "--empty"], &[("GIT_INDEX_FILE", index_file.as_str())])?;
+                    base
+                }
+            };
+            let mut parent_sha = base_commit.clone();
+            let mut chain: Vec<String> = Vec::new();
+            let n = bursts.len();
+            for (i, burst) in bursts.iter().enumerate() {
+                self.apply_chain_burst(&index_file, changes, burst)?;
+                let tree = String::from_utf8_lossy(&self.run_env(&["write-tree"], &[("GIT_INDEX_FILE", index_file.as_str())])?)
+                    .trim()
+                    .to_string();
+                if i + 1 == n && tree != commit_tree {
+                    return Err(GitError::new("Chain push could not rebuild the commit's file tree; nothing was pushed."));
+                }
+                let message = format!("Patchwork chain push {} part {}/{}", short_oid(commit), i + 1, n);
+                let k = self.commit_tree_patchwork(&tree, Some(&parent_sha), &message)?;
+                parent_sha = k.clone();
+                chain.push(k);
+            }
+            Ok((base_commit, chain))
+        })();
+        let _ = std::fs::remove_file(&index_path);
+        let (base_commit, chain) = match built {
+            Ok(v) => v,
+            Err(e) => return Err(e.0),
+        };
+
+        let temp_branch = format!("patchwork-chain-{}-{}", short_oid(commit), uuid::Uuid::new_v4().simple());
+        let base_spec = format!("{base_commit}:refs/heads/{temp_branch}");
+        let (ok, text) = self.try_run(&["push", "--no-verify", "--porcelain", remote, &base_spec]);
+        if !ok {
+            let _ = self.delete_chain_temp_branch(remote, &temp_branch);
+            return Err(format!("Could not start the chain push: {}", redact_url_credentials(text.trim())));
+        }
+        for (i, k) in chain.iter().enumerate() {
+            let spec = format!("{k}:refs/heads/{temp_branch}");
+            let (ok, text) = self.try_run(&["push", "--no-verify", "--porcelain", remote, &spec]);
+            if !ok {
+                let cleaned = self.delete_chain_temp_branch(remote, &temp_branch);
+                let mut msg = format!(
+                    "Chain push burst {}/{} failed: {}",
+                    i + 1,
+                    chain.len(),
+                    redact_url_credentials(text.trim())
+                );
+                if !cleaned {
+                    msg.push_str(&format!(" The temporary branch {temp_branch} could not be removed."));
+                }
+                return Err(msg);
+            }
+        }
+        let spec = format!("{source}:refs/heads/{dest_branch}");
+        let mut args: Vec<&str> = vec!["push"];
+        if set_upstream {
+            args.push("-u");
+        }
+        args.push(remote);
+        args.push(&spec);
+        let (ok, text) = self.try_run(&args);
+        let cleaned = self.delete_chain_temp_branch(remote, &temp_branch);
+        if !ok {
+            let mut msg = format!(
+                "Chain push uploaded {} burst(s) but the final push was rejected: {}",
+                chain.len(),
+                redact_url_credentials(text.trim())
+            );
+            if !cleaned {
+                msg.push_str(&format!(" The temporary branch {temp_branch} could not be removed."));
+            }
+            return Err(msg);
+        }
+        let total_bytes: u64 = changes.iter().map(|c| c.size).sum();
+        let burst_word = if chain.len() == 1 { "burst" } else { "bursts" };
+        let mut line = format!(
+            "Chain push: {} file(s), {}, sent in {} {} (up to {} each) to {}/{} as {}.",
+            changes.len(),
+            crate::util::format_bytes(total_bytes),
+            chain.len(),
+            burst_word,
+            crate::util::format_bytes(limits.max_burst_bytes),
+            remote,
+            dest_branch,
+            short_oid(commit)
+        );
+        if !cleaned {
+            line.push_str(&format!(" The temporary branch {temp_branch} could not be removed."));
+        }
+        Ok(line)
+    }
+
+    fn apply_chain_burst(&self, index_file: &str, changes: &[RawChange], burst: &[usize]) -> Result<(), GitError> {
+        let mut input: Vec<u8> = Vec::new();
+        for &i in burst {
+            let c = &changes[i];
+            if c.delete {
+                input.extend_from_slice(b"0 ");
+                input.extend_from_slice(CHAIN_ZERO_SHA.as_bytes());
+            } else {
+                input.extend_from_slice(c.new_mode.as_bytes());
+                input.push(b' ');
+                input.extend_from_slice(c.new_sha.as_bytes());
+            }
+            input.push(b'\t');
+            input.extend_from_slice(&c.path);
+            input.push(0);
+        }
+        self.run_stdin_env(&["update-index", "-z", "--index-info"], &input, &[("GIT_INDEX_FILE", index_file)])
+            .map(|_| ())
+    }
+
+    fn commit_tree_patchwork(&self, tree: &str, parent: Option<&str>, message: &str) -> Result<String, GitError> {
+        let envs = [
+            ("GIT_AUTHOR_NAME", "Patchwork Chain Push"),
+            ("GIT_AUTHOR_EMAIL", "chain-push@patchwork.invalid"),
+            ("GIT_COMMITTER_NAME", "Patchwork Chain Push"),
+            ("GIT_COMMITTER_EMAIL", "chain-push@patchwork.invalid"),
+        ];
+        let mut args: Vec<&str> = vec!["-c", "commit.gpgsign=false", "commit-tree", tree];
+        if let Some(p) = parent {
+            args.push("-p");
+            args.push(p);
+        }
+        args.push("-m");
+        args.push(message);
+        let out = self.run_stdin_env(&args, &[], &envs)?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    fn delete_chain_temp_branch(&self, remote: &str, temp_branch: &str) -> bool {
+        let spec = format!(":refs/heads/{temp_branch}");
+        self.try_run(&["push", "--no-verify", "--porcelain", remote, &spec]).0
     }
 
     fn sync_outcome(&self, args: &[&str]) -> SyncOutcome {
@@ -1274,6 +1670,105 @@ fn scrub_sync_outcome(outcome: SyncOutcome) -> SyncOutcome {
 }
 
 // ---------- Data types ----------
+
+/// A commit that changes at least this many files is sent with chain pushing.
+pub const CHAIN_PUSH_FILE_THRESHOLD: usize = 500;
+/// Chain pushing sends one burst of at most this many bytes per push.
+pub const CHAIN_PUSH_BURST_BYTES: u64 = 100 * 1024 * 1024;
+
+const CHAIN_ZERO_SHA: &str = "0000000000000000000000000000000000000000";
+
+#[derive(Clone, Copy, Debug)]
+struct ChainPushLimits {
+    min_files: usize,
+    max_burst_bytes: u64,
+    trigger_bytes: u64,
+}
+
+impl Default for ChainPushLimits {
+    fn default() -> Self {
+        ChainPushLimits {
+            min_files: CHAIN_PUSH_FILE_THRESHOLD,
+            max_burst_bytes: CHAIN_PUSH_BURST_BYTES,
+            trigger_bytes: CHAIN_PUSH_BURST_BYTES,
+        }
+    }
+}
+
+enum ChainStep {
+    Normal(String),
+    Giant { commit: String, parent: Option<String>, changes: Vec<RawChange> },
+}
+
+#[derive(Clone, Debug)]
+struct RawChange {
+    path: Vec<u8>,
+    delete: bool,
+    new_mode: String,
+    new_sha: String,
+    size: u64,
+}
+
+fn is_full_oid(value: &str) -> bool {
+    (value.len() == 40 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn short_oid(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
+fn is_chain_giant(files: usize, bytes: u64, limits: &ChainPushLimits) -> bool {
+    files >= limits.min_files || bytes > limits.trigger_bytes
+}
+
+/// Parses `git diff-tree -r --raw --no-renames -z` output into per-file changes.
+fn parse_raw_diff(out: &[u8]) -> Result<Vec<RawChange>, GitError> {
+    let mut changes = Vec::new();
+    let mut records = out.split(|&b| b == 0);
+    while let Some(meta) = records.next() {
+        if meta.is_empty() {
+            continue;
+        }
+        let path = records.next().ok_or_else(|| GitError::new("Unexpected git diff-tree output."))?;
+        let meta_text = String::from_utf8_lossy(meta);
+        let fields: Vec<&str> = meta_text.split(' ').collect();
+        if fields.len() < 5 {
+            return Err(GitError::new("Unexpected git diff-tree output."));
+        }
+        let new_mode = fields[1];
+        let new_sha = fields[3];
+        let status = fields[4];
+        let delete = status == "D" || new_sha.bytes().all(|b| b == b'0');
+        changes.push(RawChange {
+            path: path.to_vec(),
+            delete,
+            new_mode: if delete { String::new() } else { new_mode.to_string() },
+            new_sha: new_sha.to_string(),
+            size: 0,
+        });
+    }
+    Ok(changes)
+}
+
+/// Groups changes into bursts of at most `max_burst` bytes. A single file larger than the
+/// limit gets its own burst because a blob cannot be split across pushes.
+fn plan_chain_bursts(changes: &[RawChange], max_burst: u64) -> Vec<Vec<usize>> {
+    let mut bursts: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut bytes = 0u64;
+    for (i, c) in changes.iter().enumerate() {
+        if !current.is_empty() && bytes.saturating_add(c.size) > max_burst {
+            bursts.push(std::mem::take(&mut current));
+            bytes = 0;
+        }
+        current.push(i);
+        bytes = bytes.saturating_add(c.size);
+    }
+    if !current.is_empty() {
+        bursts.push(current);
+    }
+    bursts
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PullStrategyKind {
@@ -2386,6 +2881,195 @@ mod tests {
         assert!(repo.git.delete_remote_tracking_branch("feature").is_err());
         assert!(repo.git.delete_remote_tracking_branch("-x/feature").is_err());
         assert!(matches!(repo.git.push_branch("-x", true, false), SyncOutcome::Failed { .. }));
+    }
+
+    fn git_output(dir: &Path, args: &[&str]) -> String {
+        let out = git_command().arg("-C").arg(dir).args(args).output().expect("run git");
+        assert!(out.status.success(), "git {args:?} failed: {}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn bare_origin(repo: &TempRepo) -> TempDir {
+        let origin = TempDir(std::env::temp_dir().join(format!("patchwork-origin-test-{}", uuid::Uuid::new_v4())));
+        let init = git_command().args(["init", "--bare"]).arg(&origin.0).output().expect("git init --bare");
+        assert!(init.status.success(), "{}", stderr(&init));
+        repo.git.add_remote("origin", origin.0.to_str().unwrap()).unwrap();
+        origin
+    }
+
+    #[test]
+    fn chain_push_plan_splits_giant_commits_into_size_limited_bursts() {
+        let make = |sizes: &[u64]| -> Vec<RawChange> {
+            sizes
+                .iter()
+                .enumerate()
+                .map(|(i, &size)| RawChange {
+                    path: format!("file-{i}.bin").into_bytes(),
+                    delete: false,
+                    new_mode: "100644".into(),
+                    new_sha: "1".repeat(40),
+                    size,
+                })
+                .collect()
+        };
+        let limits = ChainPushLimits::default();
+        assert!(!is_chain_giant(499, 0, &limits));
+        assert!(is_chain_giant(500, 0, &limits));
+        assert!(!is_chain_giant(2, CHAIN_PUSH_BURST_BYTES, &limits));
+        assert!(is_chain_giant(2, CHAIN_PUSH_BURST_BYTES + 1, &limits));
+        assert!(is_chain_giant(50_000, 0, &limits));
+
+        let changes = make(&[60, 50, 10, 200, 30]);
+        let plan = plan_chain_bursts(&changes, 100);
+        assert_eq!(plan, vec![vec![0], vec![1, 2], vec![3], vec![4]]);
+        let per_burst: Vec<u64> = plan.iter().map(|b| b.iter().map(|&i| changes[i].size).sum()).collect();
+        assert_eq!(per_burst, vec![60, 60, 200, 30]);
+        assert_eq!(per_burst.iter().sum::<u64>(), 350);
+
+        // 50,000 files of 3,000 bytes each (150,000,000 bytes) fit in two bursts of at most 100 MiB.
+        let big = make(&vec![3000; 50_000]);
+        let plan = plan_chain_bursts(&big, CHAIN_PUSH_BURST_BYTES);
+        assert_eq!(plan.len(), 2);
+        for burst in &plan {
+            let bytes: u64 = burst.iter().map(|&i| big[i].size).sum();
+            assert!(bytes <= CHAIN_PUSH_BURST_BYTES, "burst too large: {bytes}");
+        }
+        assert_eq!(plan.iter().map(|b| b.len()).sum::<usize>(), 50_000);
+    }
+
+    #[test]
+    fn chain_push_sends_giant_commit_in_bursts_and_keeps_the_single_commit() {
+        let repo = temp_repo();
+        let origin = bare_origin(&repo);
+        write(&repo, "base.txt", "base v1\n");
+        write(&repo, "remove-me.txt", "gone\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("base", "", false).unwrap();
+        let base_push = repo.git.push_branch("main", true, false);
+        assert!(base_push.is_success(), "base push failed: {base_push:?}");
+
+        write(&repo, "base.txt", "base v2\n");
+        std::fs::remove_file(repo.dir.join("remove-me.txt")).unwrap();
+        for i in 0..520 {
+            write(&repo, &format!("file-{i:04}.txt"), &format!("content of file {i:04}\n"));
+        }
+        repo.git.stage_all().unwrap();
+        let giant = repo.git.commit("Giant commit with 520 files", "", false).unwrap();
+
+        let limits = ChainPushLimits { min_files: 500, max_burst_bytes: 4096, trigger_bytes: CHAIN_PUSH_BURST_BYTES };
+        let outcome = repo.git.try_chain_push("origin", "main", "main", false, &limits).expect("chain push should run");
+        let output = match &outcome {
+            SyncOutcome::Success { output } => output.clone(),
+            other => panic!("chain push failed: {other:?}"),
+        };
+        assert!(output.contains("Chain push:"), "unexpected output: {output}");
+        assert!(output.contains("522 file(s)"), "unexpected output: {output}");
+        assert!(output.contains("sent in 3 bursts"), "unexpected output: {output}");
+
+        // The remote branch has the original giant commit only: no partial chain commits in history.
+        let remote = &origin.0;
+        assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), giant);
+        assert_eq!(git_output(remote, &["rev-list", "--count", "refs/heads/main"]), "2");
+        assert_eq!(
+            git_output(remote, &["rev-list", "--parents", "-n", "1", "refs/heads/main"])
+                .split_whitespace()
+                .count(),
+            2
+        );
+        // Only the real branch remains; the temporary chain branch is deleted.
+        assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
+        // Added, modified and deleted files all arrived intact at the tip.
+        assert_eq!(git_output(remote, &["cat-file", "-p", "refs/heads/main:file-0519.txt"]), "content of file 0519");
+        assert_eq!(git_output(remote, &["cat-file", "-p", "refs/heads/main:base.txt"]), "base v2");
+        let missing = git_command()
+            .args(["-C", remote.to_str().unwrap(), "cat-file", "-e", "refs/heads/main:remove-me.txt"])
+            .output()
+            .unwrap();
+        assert!(!missing.status.success(), "deleted file must not exist on the remote");
+        assert!(repo.git.status().unwrap().is_clean());
+
+        // The branch still pushes normally after a chain push.
+        write(&repo, "after.txt", "after\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("after chain push", "", false).unwrap();
+        let after = repo.git.push_branch("main", false, false);
+        assert!(after.is_success(), "follow-up push failed: {after:?}");
+        assert_eq!(git_output(remote, &["rev-list", "--count", "refs/heads/main"]), "3");
+    }
+
+    #[test]
+    fn chain_push_handles_a_giant_root_commit_and_sets_upstream() {
+        let repo = temp_repo();
+        for i in 0..12 {
+            write(&repo, &format!("root-{i:02}.txt"), &format!("root file {i}\n"));
+        }
+        repo.git.stage_all().unwrap();
+        let root = repo.git.commit("Giant root commit", "", false).unwrap();
+        let origin = bare_origin(&repo);
+
+        let limits = ChainPushLimits { min_files: 10, max_burst_bytes: 40, trigger_bytes: 1000 };
+        let outcome = repo.git.try_chain_push("origin", "main", "main", true, &limits).expect("chain push should run");
+        assert!(outcome.is_success(), "chain push failed: {outcome:?}");
+        let remote = &origin.0;
+        assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), root);
+        assert_eq!(git_output(remote, &["rev-list", "--count", "refs/heads/main"]), "1");
+        assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
+        assert_eq!(git_output(remote, &["cat-file", "-p", "refs/heads/main:root-11.txt"]), "root file 11");
+        let main = repo.git.branches().unwrap().into_iter().find(|b| b.name == "main").unwrap();
+        assert_eq!(main.upstream.as_deref(), Some("origin/main"), "upstream should be set by the final push");
+        assert!(repo.git.status().unwrap().is_clean());
+    }
+
+    #[test]
+    fn chain_push_pushes_normal_commits_around_a_giant_commit_in_order() {
+        let repo = temp_repo();
+        let origin = bare_origin(&repo);
+        write(&repo, "base.txt", "base\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("base", "", false).unwrap();
+        assert!(repo.git.push_branch("main", true, false).is_success());
+
+        write(&repo, "before.txt", "before\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("normal before", "", false).unwrap();
+
+        for i in 0..7 {
+            write(&repo, &format!("giant-{i}.txt"), &format!("giant {i}\n"));
+        }
+        repo.git.stage_all().unwrap();
+        let giant = repo.git.commit("giant middle", "", false).unwrap();
+
+        write(&repo, "after.txt", "after\n");
+        repo.git.stage_all().unwrap();
+        let tip = repo.git.commit("normal after", "", false).unwrap();
+
+        let limits = ChainPushLimits { min_files: 5, max_burst_bytes: 30, trigger_bytes: 10_000 };
+        let outcome = repo.git.try_chain_push("origin", "main", "main", false, &limits).expect("chain push should run");
+        assert!(outcome.is_success(), "chain push failed: {outcome:?}");
+        let remote = &origin.0;
+        assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), tip);
+        assert_eq!(git_output(remote, &["rev-list", "--count", "refs/heads/main"]), "4");
+        assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
+        assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main~1"]), giant);
+        assert_eq!(git_output(remote, &["cat-file", "-p", "refs/heads/main:giant-6.txt"]), "giant 6");
+        assert_eq!(git_output(remote, &["cat-file", "-p", "refs/heads/main:after.txt"]), "after");
+        let main = repo.git.branches().unwrap().into_iter().find(|b| b.name == "main").unwrap();
+        assert_eq!((main.ahead, main.behind), (0, 0));
+    }
+
+    #[test]
+    fn normal_small_commit_push_is_not_chained() {
+        let repo = temp_repo();
+        write(&repo, "a.txt", "one\n");
+        repo.git.stage_all().unwrap();
+        let sha = repo.git.commit("small", "", false).unwrap();
+        let origin = bare_origin(&repo);
+        let outcome = repo.git.push_branch("main", true, false);
+        match &outcome {
+            SyncOutcome::Success { output } => assert!(!output.contains("Chain push"), "small push should not chain: {output}"),
+            other => panic!("push failed: {other:?}"),
+        }
+        assert_eq!(git_output(&origin.0, &["rev-parse", "refs/heads/main"]), sha);
     }
 
     #[test]

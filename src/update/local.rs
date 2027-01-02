@@ -128,6 +128,9 @@ impl App {
             LocalMsg::ShowHome => {
                 self.sync_detected_repos();
                 self.local.current = None;
+                self.local.staged_limit = CHANGES_PAGE_SIZE;
+                self.local.unstaged_limit = CHANGES_PAGE_SIZE;
+                self.local.conflict_limit = CHANGES_PAGE_SIZE;
                 self.local.status = Load::Idle;
                 self.local.diff = None;
                 self.local.branches = Load::Idle;
@@ -308,6 +311,18 @@ impl App {
             LocalMsg::SetTab(tab) => {
                 self.local.tab = tab;
                 self.local_load_tab()
+            }
+            LocalMsg::LoadMoreStaged => {
+                self.local.staged_limit = self.local.staged_limit.saturating_add(CHANGES_PAGE_SIZE);
+                Task::none()
+            }
+            LocalMsg::LoadMoreUnstaged => {
+                self.local.unstaged_limit = self.local.unstaged_limit.saturating_add(CHANGES_PAGE_SIZE);
+                Task::none()
+            }
+            LocalMsg::LoadMoreConflicts => {
+                self.local.conflict_limit = self.local.conflict_limit.saturating_add(CHANGES_PAGE_SIZE);
+                Task::none()
             }
             LocalMsg::Refresh => self.local_refresh(),
             LocalMsg::StatusLoaded(result) => {
@@ -629,7 +644,7 @@ impl App {
                 }
                 let branch = status.branch.clone();
                 self.local.publish_busy = true;
-                git_task(cur.path, move |g| g.publish_branch(&branch).map(|_| format!("Published branch {branch} to origin.")).map_err(|e| e.to_string()), |r| op_done("Publish branch", r, true))
+                git_task(cur.path, move |g| g.publish_branch(&branch).map_err(|e| e.to_string()), |r| op_done("Publish branch", r, true))
             }
             LocalMsg::AbortOperation => {
                 let Some(cur) = self.local.current.clone() else {
@@ -756,6 +771,7 @@ impl App {
                     return Task::none();
                 };
                 let has_upstream = self.local.status.ready().map(|s| s.upstream.is_some()).unwrap_or(true);
+                self.local.busy = true;
                 git_task(cur.path, move |g| g.push(!has_upstream, false, false).map_err(|e| e.to_string()), |r| match r {
                     Ok(outcome) => outcome_to_result("Push", outcome),
                     Err(e) => Message::Local(LocalMsg::SyncDone { label: "Push".into(), result: Err(e) }),
@@ -1054,6 +1070,7 @@ impl App {
                     .and_then(|list| list.iter().find(|info| !info.is_remote && info.name == b))
                     .map(|info| info.upstream.is_some())
                     .unwrap_or(false);
+                self.local.busy = true;
                 git_task(cur.path, move |g| Ok::<SyncOutcome, String>(g.push_branch(&b, !has_upstream, false)), |r| match r {
                     Ok(outcome) => Message::Local(LocalMsg::SyncDone { label: "Push branch".into(), result: Ok(outcome) }),
                     Err(e) => Message::Local(LocalMsg::SyncDone { label: "Push branch".into(), result: Err(e) }),

@@ -93,6 +93,7 @@ GraphQL errors are converted to `ApiError` with the first GraphQL error message;
 8. **Issue/PR bodies and comments** support Markdown text. The new issue and new pull request dialogs and PR review comments use multi-line text areas, while several older inline edit forms and prompt values still store single-line `String` fields (see the tracker). GitHub has no public API to upload issue or pull request attachments, so composer file drops insert text as fenced code blocks and other files as local-path Markdown links.
 9. **Search result limits:** code search on REST requires authentication, and Search API results are capped by GitHub (1,000 results per query). Patchwork paginates up to 100 items per page and shows "Load more" only when a next page exists.
 10. **Rate limits:** REST and GraphQL have separate quotas. The status bar shows the last observed REST (or GraphQL, whichever was reported most recently) quota; a `403`/`429` rate-limit response is shown with the reset estimate. Patchwork does not retry automatically.
+11. **Large pushes and 100 MB files:** GitHub rejects any single file larger than 100 MB in normal Git and recommends pushes under 2 GB. For a giant commit (500 or more changed files, or more than 100 MB of new file data), Patchwork's chain push uploads the files in bursts of at most 100 MB through a temporary branch named `patchwork-chain-…`, then pushes the original commit and deletes the temporary branch. Force pushes, tag pushes and merge commits use a normal push.
 
 ## 5. Cloudflare API
 
