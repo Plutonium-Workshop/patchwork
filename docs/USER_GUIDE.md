@@ -33,7 +33,7 @@ Patchwork starts with the **Sign in** screen: a quiet full-window canvas with th
 - When the sidebar is hidden, the top app bar also shows a round **sidebar** button to show it again and a chevron with the current screen name (for example **› Repositories**); the Patchwork brand shrinks to its logo so the bar stays compact at the minimum window width.
 - Loading indicators, input focus borders and hover states give the interface a more fluid feel. Screen changes and lists keep the same layout, so nothing moves unexpectedly.
 - Opening and closing things uses short, subtle motion: the command palette and dialogs ease down a few pixels while their dimmed backdrop fades in (and reverse while closing), a new screen fades in briefly, toasts rise into place, and an expanded output panel fades in. These transitions run at 30 fps only while they are moving.
-- The sidebar (navigation drawer) starts with **Home** and then groups the main screens: **GitHub** (Repositories, Templates, Issues, Pull requests, Actions, Notifications), **Local** (Local changes, Branches, Stashes, History, Compare), **Tools** (Workspace, Editor, Terminal, Ports & tunnels, Command history) and **Cloudflare**. Every sidebar destination (including **Settings**) uses Font Awesome Free Solid icons at 17 px. The current screen has an accent-colored pill indicator and matching accent icon (mint by default, or your chosen accent color). Compact rows keep every destination, **Settings** and the collapse button visible at 900 px window height. Activity opens from Profile, Search from the top search box, Profile from the account avatar, and Gists and Organizations from the command palette (`Ctrl+K`). The footer keeps **Settings** beside a compact sidebar button with the tooltip **Hide sidebar (Ctrl+B)**; press `Ctrl+B` or use the top-bar sidebar button to show it again. The sidebar width comes from Settings → Layout (default 256 px).
+- The sidebar (navigation drawer) starts with **Home** and then has 12 destinations in three groups: **GitHub** (Repositories, Issues & PRs, Actions, Notifications), **Local** (Changes, History, Workspace) and **Tools** (Editor, Terminal, Ports & tunnels, Cloudflare). Related screens share tab strips at the top: **Repositories | Templates**, **Issues | Pull requests**, **Local changes | Branches | Stashes**, and **History | Compare | Command history**. Existing routes, shortcuts and deep links still open the matching hub and tab. Every sidebar destination (including **Settings**) uses Font Awesome Free Solid icons at 17 px. The current screen has an accent-colored pill indicator and matching accent icon (mint by default, or your chosen accent color). Compact rows keep every destination, **Settings** and the collapse button visible at 900 px window height. Activity opens from Profile, Search from the top search box, Profile from the account avatar, and Gists and Organizations from the command palette (`Ctrl+K`). The footer keeps **Settings** beside a compact sidebar button with the tooltip **Hide sidebar (Ctrl+B)**; press `Ctrl+B` or use the top-bar sidebar button to show it again. The sidebar width comes from Settings → Layout (default 256 px).
 - **Welcome tour:** first-time users and guests get a six-step tour in a centered overlay with a dimmed backdrop. It covers the sidebar and top bar, GitHub screens and owner avatars, local Git, daily tools and help. Use **Next**, **Back** or **Skip tour**; the keyboard arrows move between steps, `Enter` advances and `Esc` closes the tour. **Finish tour** and **Skip tour** save completion in settings, so the tour does not open automatically again for that setup. Guests still see it each time they choose **Continue as guest**. Reopen it at any time from the Dashboard (**New here? Take the 6-step tour**), Settings → About (**Show welcome tour**) or the command palette (**Show welcome tour**). Open Commands or Settings → Shortcuts for the shortcut list; the welcome tour is separate.
 - The 24 px status bar at the bottom shows only the current local repository, branch, changed-file count and ahead/behind counts. A GitHub API quota warning appears there only when the remaining quota is low. Active theme, accent and version are shown in Settings.
 
@@ -44,6 +44,7 @@ Default shortcuts (change them in **Settings → Shortcuts**):
 | Action | Default |
 |---|---|
 | Open command palette | `Ctrl+K` |
+| Quick open repositories, branches and settings | `Ctrl+P` |
 | Show keyboard shortcuts | `Ctrl+/` |
 | Toggle sidebar | `Ctrl+B` |
 | Open Settings | `Ctrl+,` |
@@ -76,10 +77,10 @@ All bindings can be changed in **Settings → Shortcuts**, which lists every act
 
 Other keyboard behaviour:
 
-- **Command palette:** `↑`/`↓` select, `Enter` runs, `Esc` closes.
+- **Command palette:** focuses its search box on open. `↑`/`↓` select, `Enter` runs, `Esc` closes. `Ctrl+P` opens quick open, which lists only repositories, local repositories, branches and settings sections.
 - **Dialog open:** `Esc` closes it, `Ctrl+Enter` submits it.
 - **Issue / pull request overlay or Actions run detail:** `Esc` closes it. In the editor, `Esc` closes the find bar when it is open.
-- **Terminal focused:** all keys go to the shell. `Ctrl+Shift+C` copies the screen text, `Ctrl+Shift+V` pastes, `Ctrl+Shift+Escape` releases keyboard focus back to the UI. `Ctrl+` plus a letter is sent as a control character.
+- **Terminal focused:** all keys go to the shell, including Space. `Ctrl+Shift+C` copies the screen text, `Ctrl+Shift+V` pastes, `Ctrl+Shift+F` opens scrollback search, `Ctrl+Shift+Escape` releases keyboard focus back to the UI. `Ctrl+` plus a letter is sent as a control character.
 - **Shortcut capture:** while recording a new shortcut, `Esc` cancels. The recorded binding must contain `Ctrl` or `Alt`, because global shortcuts without them would swallow normal typing. Plain-key bindings are ignored as global shortcuts.
 
 ## 4. Command palette
@@ -93,7 +94,7 @@ Press `Ctrl+K` or click **Commands**. The palette searches in one list:
 - Local Git commands while a repository is open: fetch, pull, push, publish, new branch, refresh status, open in Explorer/editor/terminal, add to workspace.
 - Other accounts (switch), open file in editor, save file.
 
-Type to filter (fuzzy match, prefix matches rank higher). `Enter` runs the highlighted command.
+The search box focuses automatically when the palette opens. Type to filter (fuzzy match, prefix matches rank higher). `Enter` runs the highlighted command. Press `Ctrl+P` for quick open: it uses the same box but shows only repositories, local repositories, branches and settings sections; `Ctrl+K` opens the full palette again.
 
 ## 5. Dashboard (Home)
 
@@ -123,7 +124,7 @@ The earlier GitHub dashboard panels (activity feed, pinned repositories, contrib
 
 ### Repository dialog (clone)
 
-The clone dialog asks for a **URL** and a **destination folder**. The folder defaults to Settings → Git → clone folder, and the dialog previews the destination path. **Clone** starts a background `git clone` and keeps the app responsive. While it runs, the dialog shows the sanitized repository URL, destination, current stage, cloned objects, received bytes, transfer percentage and progress bar with a **Cancel clone** button. Cancel stops the git process and removes an incomplete destination folder created by this clone. Errors appear in the dialog and as a toast, and the dialog stays open so you can fix the URL or folder. On success Patchwork records the clone in Git command history and opens the new local repository. Use the Clone button on a repository header, the Clone button in Repositories, or the Local screen.
+The clone dialog asks for a **URL** and a **destination folder**. The folder defaults to Settings → Git → clone folder, and the dialog previews the destination path. **Clone** starts a background `git clone` and keeps the app responsive. While it runs, the dialog shows the sanitized repository URL, destination, current stage, cloned objects, received bytes, transfer percentage and progress bar with a **Cancel clone** button. Cancel stops the git process and removes an incomplete destination folder created by this clone. Errors appear in the dialog and as a toast, and the dialog stays open so you can fix the URL or folder. The dialog also offers optional clone options: **Branch** (empty uses the remote default), a shallow clone depth (for example `1` keeps only that many recent commits), and **Clone submodules**. On success Patchwork records the clone in Git command history and opens the new local repository. Use the Clone button on a repository header, the Clone button in Repositories, or the Local screen.
 
 ### Remote repository screen
 
@@ -139,7 +140,7 @@ The header shows owner/name, visibility/archive/fork badges, description, homepa
 | Pulls | Open/closed switch, **New pull request** dialog, rows open the PR overlay. |
 | Actions | Switches the Actions screen to this repository. |
 | Releases | Release list with notes, tag, author, date, draft/prerelease badges and assets. **New release** and **Edit** offer tag and target branch suggestions from loaded tags/branches, draft and prerelease checkboxes, a previous-tag field and **Generate release notes** (uses GitHub's generated-notes API for the tag and optional previous tag, then fills title/body from commits and merged pull requests). Each release has **Upload asset** (file picker, up to 500 MiB in memory), **Delete** (confirmation), and each asset has **Download** (saved through your GitHub authentication, up to 500 MiB), **Delete** (confirmation) and **Open on GitHub**. Actions show a busy state while working. |
-| Projects | Projects V2 boards (GraphQL) with field values per item. |
+| Projects | Projects V2 boards (GraphQL) with field values per item. Signed-in users with write access can **Add item** from the repository, **Move** an item between Status options, and edit text, number, date and single-select fields (**Save field**). Read-only otherwise. |
 | Settings | Repository settings: description, homepage, topics, visibility, features (issues, wiki, projects, etc.), default branch and merge options, **Save**. Danger zone: archive/unarchive, transfer, delete (confirmation required). Collaborators, webhooks (add, delete, ping), deploy keys (add, delete), Actions secrets (add, delete), Actions variables (add, edit, delete). |
 
 ### File overlay
@@ -169,7 +170,7 @@ Filter tabs **Open**, **Closed**, **All**; search box (Enter or the search butto
 - Composer: text area with controlled notes, **Comment** button. Busy state disables submit. Errors appear in an error box.
 - **Compare / New issue** dialogs come from the Issues tab or the Issues screen header.
 
-New issue dialog: title, body, labels (comma-separated), assignee, and issue template picker when the repository has templates under `.github/ISSUE_TEMPLATE`.
+New issue dialog: title, a multi-line Markdown composer for the body, labels (comma-separated), assignee, and issue template picker when the repository has templates under `.github/ISSUE_TEMPLATE`. The composer has a **Preview** toggle, height controls, and drag-and-drop or **Attach file…** support. Text files are inserted as fenced code blocks; other files are inserted as Markdown links to their local path, because GitHub has no public API to upload issue attachments.
 
 ## 8. Pull requests
 
@@ -181,12 +182,12 @@ Filters: **Review requested**, **Created**, **Assigned**, **All open**, plus sta
 
 Header: title (inline edit), state badge (merged/draft/open/closed), head → base branch badges, tabs **Conversation**, **Files changed**, **Commits**, **Checks**.
 
-- **Conversation:** description Markdown with **Edit**/**Save**; merge box with mergeability state, method picker (merge, squash, rebase), optional commit title/message, **Merge**, **Update branch** when behind, **Enable/convert draft**, **Close**/**Reopen**; reviews list; **review threads** (file, line, comments) with **Resolve**/**Unresolve** and **Reply**; inline review comments with reply/edit/save/delete; general comments list; comment composer; review submission with **Comment**, **Approve** or **Request changes**.
-- **Files changed:** per-file unified diffs. **Comment** on an added line (`+`) opens the inline comment form. Only added lines among the first 16 listed added lines per file can be selected (state limit).
+- **Conversation:** description Markdown with **Edit**/**Save**; merge box with mergeability state, method picker (merge, squash, rebase), optional commit title/message, **Merge**, **Update branch** when behind, **Enable/convert draft**, **Close**/**Reopen**; reviews list; **review threads** (file, line, comments) with **Resolve**/**Unresolve** and **Reply**; inline review comments with reply/edit/save/delete; general comments list; comment composer; pending review batch (count badge, remove pending comments) and review submission as **Comment**, **Approve** or **Request changes**.
+- **Files changed:** per-file unified diffs. Choose **Comment** on a diff line to open the inline review form. Enter an optional **Start line** earlier than the selected line to comment on a range, write multi-line Markdown, and tick **Suggested change** to wrap the text in a suggestion block. Use **Add to review** to batch it in the pending review or **Post now** to send it immediately. The form shows the anchored file and line or range before posting.
 - **Commits:** commit list with **Open** links.
 - **Checks:** workflow runs for the PR with **Open run**, which jumps to the Actions run detail.
 
-New pull request dialog: title, body, head branch, base branch (pickers when branches are loaded, manual text otherwise), draft checkbox, and template body when `.github/pull_request_template.md` exists.
+New pull request dialog: title, multi-line Markdown body composer (with preview, height controls and attachments like the new issue dialog), head branch, base branch (pickers when branches are loaded, manual text otherwise), draft checkbox, and template body when `.github/pull_request_template.md` exists.
 
 ## 9. Actions
 
@@ -194,7 +195,9 @@ New pull request dialog: title, body, head branch, base branch (pickers when bra
 - **Filters:** workflow picker, status picker, branch filter text. Changing a filter reloads runs. **Refresh** reloads workflows and runs.
 - **Workflows list:** name, path, state badge, **View runs**, and **Enable**/**Disable** toggle.
 - **Runs list:** title, number, workflow, event, branch, status/conclusion badges, time. **Load more** paginates.
-- **Run detail** (`Esc` closes): run info, **Cancel run** (confirmation), **Re-run jobs**, **Re-run failed jobs**, job list, step breakdown for the selected job and a monospaced log viewer (logs are clipped at 200,000 characters with a notice). Auto-refresh runs while a run is in progress.
+- **Run detail** (`Esc` closes): run info, **Cancel run** (confirmation), **Re-run jobs**, **Re-run failed jobs**, job list, step breakdown for the selected job and a monospaced log viewer (logs are clipped at 200,000 characters with a notice). Logs refresh automatically while a run is active (GitHub may not publish a log archive until a job finishes).
+- **Workflow dispatch:** a workflow with `workflow_dispatch` shows **Run workflow**. The form reads its declared inputs from the workflow file (text, choice, boolean and environment), shows defaults and required markers, asks for the ref, and sends the inputs to GitHub.
+- **Artifacts:** the run detail lists uploaded artifacts with size, creation and expiry time. **Download** saves the zip to a file you choose; expired artifacts are disabled.
 
 ## 10. Notifications
 
@@ -235,24 +238,24 @@ Open Activity from the **Activity** button on your Profile (or from the command 
 
 ### Start
 
-With no repository open, the Local screen offers **Add existing** (folder picker, discovers the Git root), **Clone repository**, and a list of saved repositories with **Open**, **Pin/Unpin**, **Remove**. Git repositories directly inside the clone folder (default `Documents\GitHub`, set in Settings → Git) are detected automatically and added to the list without changing the last-opened order; new ones are marked **found in your clone folder**. Recent repositories show their name and full path. If a saved folder was moved or deleted, the row shows a **Missing** badge and explains that the path is gone; **Locate…** opens a folder picker, finds the Git root and updates the saved entry, while **Remove** removes only the list entry and never touches files. Opening a repository loads its real status. On later starts, Patchwork restores the last opened repository, or the Local list when none was opened.
+With no repository open, the Local screen offers **New repository** (initializes an empty local repository with a chosen default branch), **Add existing** (folder picker, discovers the Git root), **Clone repository**, and a list of saved repositories with **Open**, **Pin/Unpin**, **Remove**. Git repositories directly inside the clone folder (default `Documents\GitHub`, set in Settings → Git) are detected automatically and added to the list without changing the last-opened order; new ones are marked **found in your clone folder**. Recent repositories show their name and full path. If a saved folder was moved or deleted, the row shows a **Missing** badge and explains that the path is gone; **Locate…** opens a folder picker, finds the Git root and updates the saved entry, while **Remove** removes only the list entry and never touches files. Opening a repository loads its real status. On later starts, Patchwork restores the last opened repository, or the Local list when none was opened.
 
 ### Repository header
 
-A back icon with the tooltip **All repositories** (returns to the Local repository list, as does clicking **Local changes** in the sidebar while a repository is open), repository name, branch/detached/unpublished badges and a short-name repository switcher. The metadata line shows the path plus tracking, ahead/behind, no-branch or detached-commit details where they apply; the path clips before the state text on narrow windows. The sync row has **Fetch**, **Pull**, **Push** (or **Publish branch** when there is no upstream), **Force push** (with confirmation, uses `--force-with-lease`; hidden for unpublished or detached states) and a refresh icon with a tooltip. The shortcut row has **Explorer**, **Editor**, **Terminal**, **GitHub** (opens the repository screen) and **Browser**; **History** and **Compare** are in the sidebar. Banners show results, fetch summaries, and in-progress operations with **Abort**/**Continue** for merge and rebase. Git commands run hidden in the background; results and errors show inside Patchwork, so no console window opens.
+A back icon with the tooltip **All repositories** (returns to the Local repository list, as does clicking **Local changes** in the sidebar while a repository is open), repository name, branch/detached/unpublished badges and a short-name repository switcher. The metadata line shows the path plus tracking, ahead/behind, no-branch or detached-commit details where they apply; the path clips before the state text on narrow windows. The sync row has **Fetch**, **Pull**, **Push** (or **Publish branch** when there is no upstream), **Force push** (with confirmation, uses `--force-with-lease`; hidden for unpublished or detached states) and a refresh icon with a tooltip. The shortcut row has **Explorer**, **Editor**, **Terminal**, **GitHub** (opens the repository screen) and **Browser**; **History** and **Compare** are in the sidebar. Banners show results, fetch summaries, and in-progress operations with **Continue**/**Abort** for merge, rebase, cherry-pick and revert. Git commands run hidden in the background; results and errors show inside Patchwork, so no console window opens.
 
 ### Tabs
 
-- **Changes:** diff panel (file chips, hunk view with add/remove/hunk colours); conflict section with **Use my version**, **Use incoming version**, **Mark resolved**; **Staged** and **Changes** lists with **Stage**, **Unstage**, **Discard** per file and **Stage all** / **Unstage all** / **Discard all**; click a file to view its diff. A file with both staged and unstaged edits appears in both lists. **Stage all** is disabled while another Git operation runs and asks you to resolve conflicted files first. **Discard** and **Discard all** reset only unstaged changes and keep staged changes. Commit box: summary, description, **Amend** checkbox, **Commit** (enabled when there is a summary and staged changes, or when amending).
-- **Branches:** merge-into-current field; **New branch**; local branches (Switch, Merge, Rename, Delete, Force delete, current and tracking badges); remote-tracking branches (checkout and merge). The dedicated **Branches** screen (section 25) adds relationship viewing, compare, upstream tracking, push/pull and filtering.
+- **Changes:** diff panel (file chips, hunk view with add/remove/hunk colours); conflict section with **Use my version**, **Use incoming version**, **Mark resolved**; **Staged** and **Changes** lists with **Stage**, **Unstage**, **Discard** per file and **Stage all** / **Unstage all** / **Discard all**; click a file to view its diff. A file with both staged and unstaged edits appears in both lists. **Stage all** is disabled while another Git operation runs and asks you to resolve conflicted files first. **Discard** and **Discard all** reset only unstaged changes and keep staged changes. Commit box: summary, description, **Amend** checkbox, **Commit** (enabled when there is a summary and staged changes, or when amending) and **Undo last commit** (confirmation; resets the last commit with `--soft` and keeps its changes staged).
+- **Branches:** merge-into-current field with **Merge** and **Rebase onto** buttons; **New branch**; local branches (Switch, Merge, Rename, Delete, Force delete, current and tracking badges); remote-tracking branches (checkout and merge). The dedicated **Branches** screen (section 25) adds relationship viewing, compare, upstream tracking, push/pull and filtering.
 - **Stashes:** **Stash changes** (optionally including untracked files); per stash **View**, **Apply**, **Pop**, **Drop**. The dedicated **Stashes** screen (section 26) adds a custom stash message, timestamps, inline diffs and conflict guidance.
-- **Remotes:** remote list with URL **Copy** and **Remove**; tags section with **New tag** actions on individual tags (copy, delete) and **Push all tags**.
-- **Identity:** per-repository `user.name` and `user.email` form (**Save** writes local git config); global identity summary with a link to Settings → Git.
+- **Remotes:** remote list with URL **Copy**, **Edit** and **Remove**, plus **Add remote**; tags section with **New tag**, actions on individual tags (copy, delete) and **Push all tags**.
+- **Identity:** per-repository `user.name` and `user.email` form (**Save** writes local git config); saved global identity from Settings → Git is used for commits created in Patchwork when both name and email are set, without changing Git configuration.
 
 ## 15. History, blame and Compare
 
 - **History** needs an open local repository. Left pane: commit search controls and commit list with an interactive graph (lanes, merge elbows, refs, short SHA, summary, author, time). Search by **commit message** (literal, case-insensitive), **author** (name or email), **From date** and **To date** (YYYY-MM-DD, ISO 8601 or relative values such as `2 weeks ago`) and an **All branches and tags** checkbox; **Search** runs `git log` with those filters and **Clear** resets them. Matching commits show their details, changed files and unified diffs on the right. Without filters, **Load more** fetches older commits up to 2,000.
-- Right pane: full SHA with **Copy**, message/body, refs, author/committer/parent metadata, **Open on GitHub**, **Close**, changed files with selectable rows, unified diff, **Blame this file** (runs real `git blame`; table with line number, short SHA, author, time and content, capped at 4,000 lines with a notice), and file history when present.
+- Right pane: full SHA with **Copy**, message/body, refs, author/committer/parent metadata, **Open on GitHub**, **Close**, changed files with selectable rows, unified diff, **Cherry-pick** and **Revert** (apply the selected commit to the current local repository), **Blame this file** (runs real `git blame`; table with line number, short SHA, author, time and content, capped at 4,000 lines with a notice), and file history when present.
 - **Compare:** choose **base** and **head** branches, **Swap**, **Compare**, and toggle **Unified** or **Side-by-side**. Results show ahead/behind/commit/file badges, totals, a commits list and a file list. The selected file is shown as a unified diff or a side-by-side diff with old/new line numbers. Clicking a commit opens it in the browser.
 
 ## 16. Workspaces
@@ -260,15 +263,18 @@ A back icon with the tooltip **All repositories** (returns to the Local reposito
 - **New workspace**, **Rename**, **Delete** (confirmation) and **Switch** between workspaces.
 - The active workspace lists its repositories with live status (branch, upstream, ahead/behind, operation, clean/changed) and actions **Open**, **Terminal**, **History**, **Compare**, **Remove**.
 - **Add repository** picks a local repository and adds it to the active workspace.
-- Workspace settings: shell override, editor override, **Save settings**, and **Restore workspace on startup** (stored; see the tracker for the current restore state).
+- **Batch actions:** **Fetch all**, **Pull all**, **Run command** (runs the saved workspace command in every repository), **Open all in editor** and **Open all in terminal**. Results are shown in a batch summary.
+- Workspace settings: shell override, editor override, the saved batch command and **Save settings**. **Restore workspace on startup** is saved, but Patchwork currently restores the last active workspace and repository regardless of this toggle.
 
 ## 17. Terminal
 
 - **New terminal** (or `Ctrl+Shift+T`) starts the configured shell in the active repository folder (or the last working folder). **All shells** lists shells found on this machine (PowerShell 7, Windows PowerShell, Command Prompt, Git Bash) and starts the selected one.
 - Session tabs show title, folder and an "(exited)" marker. Click to select, **×** to close.
 - The canvas renders the live VT100 screen with real colours (default, 16 ANSI, 256-colour, RGB), inverse video and a cursor block. Clicking the canvas or pressing **Focus** sends keyboard input to the session; **Release keyboard** (`Ctrl+Shift+Escape`) stops that.
-- Status bar: Running/Exited badge, shell label, cols × rows, cursor position, **Copy screen**, **Close session** (when exited).
-- Scrollback exists in the parser but the UI shows the visible screen only.
+- Status bar: Running/Exited badge, shell label, cols × rows, cursor position, **Copy screen**, **Copy selection** (when rows are selected), **Clear selection**, **Close session** (when exited).
+- **Search scrollback:** opens the search bar (or `Ctrl+Shift+F`); results list line numbers and text, **Previous**/**Next** move through matches and each match has **Copy**. The terminal draws with the font size from Settings → Terminal.
+- **Selection:** click one terminal row, then another row to select the line range, then choose **Copy selection**.
+- Output history keeps plain-text rows as lines scroll off the screen; there is no mouse-wheel scrollback and bold/italic styling is not drawn.
 
 ## 18. Ports and tunnels
 
@@ -285,10 +291,11 @@ Open **Ports & tunnels** in the sidebar.
 
 ## 19. Editor
 
-- **Open file** opens a local file picker; Ctrl+S saves, Ctrl+F opens find/replace, **Reload** reloads from disk.
+- **Open file** opens a local file picker; Ctrl+S saves, **Save all** saves every open file, Ctrl+F opens find/replace, **Go to line** jumps to a line, **Reload** reloads from disk.
 - Left panel: open files with dirty markers and close buttons (closing a dirty file asks for confirmation).
-- Main area: file tabs, status badges (Saved, Unsaved, Saving, Loading), remote target banner when the file came from GitHub (owner/repo, branch, path, commit message used on save), find/replace bar with match count, matching line numbers and previews, **Replace all**, **Done**.
-- Editing uses a real text editor bound to the file. Beside it is a read-only syntect-highlighted preview with line numbers (capped at 600 lines / 200 KB with a notice).
+- Main area: file tabs, status badges (Saved, Unsaved, Saving, Loading), an **Unsaved changes** badge when the active file has unsaved edits, remote target banner when the file came from GitHub (owner/repo, branch, path, commit message used on save), find/replace bar with match count, matching line numbers and previews, **Replace all**, **Done**; the **Go to line** bar has a line number field, **Go** and **Done**.
+- Editing uses a real text editor bound to the file. Its font size, tab size (Tab inserts that many spaces), word wrap and preview line numbers follow Settings → Editor. Beside it is a read-only syntect-highlighted or Markdown preview (capped at 600 lines / 200 KB with a notice). For Markdown files the **Markdown preview** button switches the right pane between rendered Markdown and syntax-highlighted source (**Source preview**).
+- **Save all** saves every changed file, local or remote. Save results are matched to each tab, so edits made while a save is in flight stay correctly marked as unsaved or saved.
 - Files opened from GitHub (for example from the remote file overlay's **Edit**) save back with `PUT /contents`. Local files save to disk.
 - Status bar: language, line and character counts, modified state, source badge, saving indicator.
 
@@ -298,19 +305,20 @@ Open **Ports & tunnels** in the sidebar.
 |---|---|
 | Appearance | Theme cards (Patchwork Dark, Midnight, Graphite, Patchwork Light, System) and accent swatches (Mint and four others). |
 | Layout | Sidebar visibility toggle and width stepper. |
-| Editor | Font size, tab size, word wrap, line numbers. |
-| Git | Default branch, pull strategy, merge method, confirm-on-discard, clone folder (**Browse**), external editor quick picks and command. |
-| Terminal | Shell picker (detected shells) plus resolved shell line; terminal font size. |
+| Editor | Font size, tab size, word wrap, preview line numbers; all apply in the editor. |
+| Git | Default branch, pull strategy, merge method, confirm-on-discard, clone folder (**Browse**), external editor quick picks and command, saved Git identity name and email (used for commits created in Patchwork when both are set). |
+| Terminal | Shell picker (detected shells) plus resolved shell line; terminal font size (applied to the terminal canvas). |
 | Notifications | Desktop notifications toggle, notification poll interval, auto-fetch interval. |
-| Behaviour | Restore last screen, restore workspace. |
+| Behaviour | Restore last screen; restore workspace (saved, but startup currently always restores the last active workspace and repository). |
 | Shortcuts | Per-action binding chips with **Change**, **Cancel** (while capturing), **Reset**; capture banner and error line. |
 | Accounts | Saved accounts with scopes, **Switch**, **Sign out** confirmation, account error notice, OAuth client ID. |
-| Updates | Update repository (`owner/repo`), **Check**, **Update and restart** (downloads, installs in place, restarts), **Open release**, notes, asset check, last-checked time. |
+| Updates | Update repository (`owner/repo`), **Check**, **Update and restart** (downloads, installs in place, restarts), **Open release**, notes, asset check, last-checked time. Background checks run once after startup and then every 24 hours by default. |
 | About | Version, licence (AGPL-3.0), docs/source links, data folder with **Copy path** and **Open folder**, database path, HTTP cache count and **Clear cache**, live diagnostics text with **Copy**. |
 
 ## 21. Updates
 
-- **Settings → Updates → Check** asks the GitHub Releases API for the configured repository. If a newer version exists, release notes and an **Update and restart** button appear.
+- **Background check:** Patchwork checks the configured update repository once after startup and then every 24 hours (default `Plutonium-Workshop/patchwork`). When a newer version exists, an update button appears in the title bar; click it to open Settings → Updates and install.
+- **Settings → Updates → Check** asks the GitHub Releases API for the configured repository immediately. If a newer version exists, release notes and an **Update and restart** button appear.
 - **Update and restart** asks for confirmation. After you confirm, Patchwork downloads the release package to `%LOCALAPPDATA%\Patchwork\updates` and checks that it is a real Windows installer (`.exe` or `.msi`). An invalid download is deleted and shown as a download error, so the app does not close. For a valid download, Patchwork closes terminals and managed processes, starts a hidden PowerShell helper and exits. The helper holds a lock file while it works, waits for Patchwork to close, runs the installer silently (Inno Setup `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS`, or `msiexec /qn /norestart` for an `.msi`), chooses the install folder whose uninstall entry matches the new version, starts Patchwork again, and removes the installer and helper. The helper log is `%LOCALAPPDATA%\Patchwork\updates\last-update.log`.
 - Save your work before confirming: Patchwork closes and restarts. If the helper cannot start, the downloaded package is deleted and **Update and restart** downloads it again. If the installer fails, a **Patchwork update failed** dialog appears; click OK and Patchwork starts again in the current version. The launch error or installer exit code is in `last-update.log`. Old update packages are removed on the next start, unless the helper is still active.
 - **Updating from v0.1.2 or v0.1.3:** those versions cannot update themselves because they download release metadata instead of the installer. Install the v0.1.4 installer manually once from the release page. After that, **Update and restart** works for later releases.
@@ -373,14 +381,14 @@ Open **Templates** in the sidebar under GitHub (or `Ctrl+Shift+4`). Two tabs:
 
 ## 29. Cloudflare manager
 
-Open **Cloudflare** in its own sidebar section (or `Ctrl+Shift+9`). The screen is a native Patchwork workspace, not an embedded browser, and uses only official Cloudflare API endpoints. Tabs: **Overview**, **Domains & DNS**, **Workers**, **Pages**, **Tunnels**, **Analytics** and **Accounts & tokens**.
+Open **Cloudflare** under Tools in the sidebar (or `Ctrl+Shift+9`). The screen is a native Patchwork workspace, not an embedded browser, and uses only official Cloudflare API endpoints. Tabs: **Overview**, **Domains & DNS**, **Workers**, **Pages**, **Tunnels**, **Analytics** and **Accounts & tokens**.
 
 - **Accounts and tokens:** connect an account with a Cloudflare API token (masked field) and an optional connection label. Tokens are stored only in Windows Credential Manager (service `Patchwork.Cloudflare`); the database stores account metadata and the active connection. Multiple accounts are supported: switch connections from the header or Accounts & tokens, and disconnect with confirmation (deletes the stored credential). The Accounts & tokens tab lists the exact least-privilege token permissions needed (Account Settings: Read, Zone: Read, DNS: Edit, Workers Scripts: Read with Edit to delete, Cloudflare Pages: Read with Edit to manage, Cloudflare Tunnel: Read with Edit to delete, and Analytics: Read for zone analytics) and explains what each unlocks. Authentication and permission errors are shown with guidance; tokens never appear in logs, history, UI output, repository files or telemetry.
 - **Overview:** active account, connection status, account details and a zone/domain overview with status, plan and counts. Refresh reloads live data.
-- **Domains & DNS:** list and search zones, select a zone, view DNS records with type, name, content, proxied/cloud badge, TTL and priority. Create, edit and delete records with confirmation; supported common types include A, AAAA, CNAME, TXT, MX, NS, SRV, CAA and more; proxy status can be toggled where the record type supports it; TTL offers Auto and common values. Filter records by name/content/type.
+- **Domains & DNS:** list and search zones, select a zone, view DNS records with type, name, content, proxied/cloud badge, TTL and priority. Create, edit and delete records with confirmation; supported common types include A, AAAA, CNAME, TXT, MX, NS, SRV, CAA and more; proxy status can be toggled where the record type supports it; TTL offers Auto and common values. Filter records by name/content/type. **Import** accepts BIND zone files, CSV and JSON, shows a preview of valid records with warnings, and creates new records without changing existing ones. **Export** writes a BIND zone file (copy or save as `.txt`/`.zone`); proxied records carry a `; proxied` comment so they import again. Tick records for bulk actions: **Proxy on**, **Proxy off** and **Delete selected** (confirmation), plus **Select all shown**.
 - **Workers:** deployed Worker scripts with deployment information and details; delete Worker with confirmation where supported, and refresh. Errors explain missing Workers permissions.
-- **Pages:** Pages projects with project details, deployment status and history, links to deployed sites, and delete project with confirmation where supported by the API.
-- **Tunnels:** Cloudflare Tunnels with status, tunnel ID, connections and configuration information when the API returns it; delete tunnel with confirmation where supported.
+- **Pages:** Pages projects with project details, deployment status and history, links to deployed sites, **Rollback** to an earlier deployment (confirmation), and delete project with confirmation where supported by the API.
+- **Tunnels:** Cloudflare Tunnels with status, tunnel ID, connections and configuration information when the API returns it; delete tunnel with confirmation where supported. The **Routes overview** lists ingress hostnames, paths and services for every tunnel (and catch-all rules), with **Refresh routes**.
 - **Analytics:** domain analytics charts (request counts, bandwidth, cache hits, threats and daily trends from the GraphQL `httpRequests1dGroups` zone dataset) plus an **All domains (account summary)** choice that queries every zone in the account and sums the returned daily points; readable bar charts, time-range filters (7, 14, 30 and 90 days), and clear empty/error states. All values come from Cloudflare; if a zone query fails the error is shown instead of partial totals.
 
 Cloudflare features require a verified account and a token with sufficient permissions. Patchwork never asks for your Global API Key or account password.
@@ -395,17 +403,18 @@ These are real limits of GitHub's platform or of the current code. See [IMPLEMEN
 - **Partly verified live:** read-only GitHub data loaded in a signed-in session (account avatar and repository list). Write actions and most other GitHub flows were not run against a live account during this build. Treat them as untested and report errors.
 - **Partly reviewed on screen:** the Settings, Ports & tunnels, Repositories screens, the command palette and a modal were viewed in a running debug build before the latest changes. The in-place update flow, the Ports folder picker and the port filter were not viewed on screen. Most other screens were not inspected on screen.
 - **v1.2.0 UI declutter partly reviewed on screen:** the compact top bar, sidebar, status bar, Dashboard, Local repository list and repository Changes view, Branches, Stashes, Settings, Workspace, Editor and command palette were viewed in a debug build at 1440×930 in the Midnight theme. Remote repository headers, Repositories cards, Notifications, Issues, Pull requests, Cloudflare, Social, Templates, Activity, History, Compare, the welcome tour, hover tooltips, light themes and the minimum 1040×660 window with a wide sidebar were not re-viewed on screen after this change. Separately, the v1.1.0 Font Awesome sidebar icons, owner avatars, guest card, **Sign in** controls, top-bar tooltips and welcome tour were not viewed on screen in that earlier session.
+- **v1.3.0 partly reviewed on screen:** the compact sidebar, hub tab strip, quick open with a focused search box, Dashboard brand wordmark and terminal were viewed in a debug build at 1440×930 in the Midnight theme; typing `echo hello` with Space and Enter showed the correct output. The Markdown composer, PR review controls, Actions dispatch/artifacts, Projects editing, Cloudflare import/export/rollback/routes, workspace batch results, editor preview/go-to-line/save all, new Local Git dialogs, clone options and update button were not viewed on screen, and live GitHub, Cloudflare and update-install actions were not run.
 - **Markdown** rendering covers headings, paragraphs, fenced code blocks with a language label and **Copy** button, ordered/unordered/task lists with indentation, block quotes, tables, horizontal rules, clickable inline formatting (bold, italic, strikethrough, inline code, links, bare URLs, autolinks), relative link resolution and downloaded public images and SVG badges in repository READMEs. Image loads are public only (no GitHub token), capped at 8 MB, and failed loads show a reason. Inline images do not float around text. A small HTML subset (`<br>`, `<img>`, `<a href>`, `<summary>`/`<details>` and stripped other tags) is handled; there is no full HTML rendering, no KaTeX and no Mermaid.
-- **Single-line fields:** issue/PR/release bodies, comments and prompt values are stored as single-line strings in the state; the newline key cannot be typed there. Multi-line content works in the integrated editor and local files.
+- **Single-line fields:** the new issue dialog, new pull request dialog and PR inline review form are multi-line, with Markdown preview where offered. Older inline edit fields (issue/PR/release body edits), issue/general comment boxes and prompt values still store single-line strings; the newline key cannot be typed there. Multi-line content works in the integrated editor, composer dialogs and local files.
 - **Remote quick edit** is single-line and therefore lossy for multi-line files. Edit the repository locally for real multi-line changes.
-- **Inline PR review comments** can anchor only to added lines, among the first 16 listed added lines per file.
+- **PR inline review comments** anchor to diff lines from the loaded patch, either a single line or a range with an earlier start line; a missing or invalid start line falls back to a single line. **Add to review** batches comments into the pending review, while **Post now** sends the comment immediately. These flows were not run against a live pull request.
 - **Issues/PR templates:** templates are read through the REST contents API.
 - **Trending** has no official GitHub API; the landing-page Dashboard does not show it, and Repositories → Explore uses the repository Search API with your explicit query.
 - **Blame** runs locally with `git blame`; the GitHub web blame view has no API.
 - **Wiki content** cannot be edited or read as pages through a supported API.
 - **Packages and Codespaces** have REST client methods but no screen.
-- **Terminal:** no scrollback controls, no per-cell bold/italic, and the terminal font-size setting is not applied to the canvas.
-- **Local Git prompts:** initialising a repository, adding a remote and creating a tag are implemented in the update layer but have no button on the Local screen yet; use `git` in the terminal for these.
-- **Some settings are saved but not yet applied:** restore-workspace on startup, editor tab size/word wrap/line numbers, terminal font size, and global git identity.
-- **Palette search box** is not focused automatically when the palette opens; click the box or press a key first.
-- **Updater** runs the downloaded installer silently and restarts Patchwork. The helper-driven in-place install and restart has not been run end to end in this environment; v0.1.2 and v0.1.3 users must install v0.1.4 manually once.
+- **Terminal:** search covers scrollback and visible rows with **Previous**/**Next** and per-match **Copy**; click one row then another to select a range for **Copy selection**. History is plain text rows without mouse-wheel scrolling, there is no per-cell bold/italic, and the font size from Settings → Terminal applies to the canvas.
+- **Local Git flows:** **New repository**, **Add remote**/**Edit remote**, **New tag**, **Undo last commit**, **Rebase onto**, and **Cherry-pick**/**Revert** in History are available with **Continue**/**Abort** banner actions. Unit tests cover init, tags, remotes, identity overrides, undo-last-commit and merge conflict resolution; the new rebase, cherry-pick and revert start buttons and their conflict continue/abort flows were not exercised live.
+- **Settings:** editor tab size/word wrap/preview line numbers, terminal font size, global Git identity and workspace shell/editor overrides are applied. **Restore workspace on startup** is saved but still does not control startup: Patchwork always restores the last active workspace and last opened repository.
+- **Quick open (`Ctrl+P`)** shows only repositories, local repositories, branches and settings sections; use the full command palette (`Ctrl+K`) for other commands and screens.
+- **Updater:** background checks run once after startup and then every 24 hours by default. The downloaded installer runs silently and restarts Patchwork. The helper-driven in-place install and restart has not been run end to end in this environment; v0.1.2 and v0.1.3 users must install v0.1.4 manually once.

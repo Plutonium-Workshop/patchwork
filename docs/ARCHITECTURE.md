@@ -18,7 +18,10 @@ src/
 ├── util.rs              Paths, time/number formatting, fuzzy matching, opening URLs/paths/Explorer
 ├── auth/mod.rs          OAuth Device Flow, token validation, Windows Credential Manager, Secret wrapper
 ├── cloudflare/          Official Cloudflare API client, serde types, errors + permission guidance,
+│                        DNS import/export helpers (dns_io.rs: BIND/CSV/JSON parse, BIND export),
 │                        Windows Credential Manager helpers for API tokens (service Patchwork.Cloudflare)
+├── composer.rs          Multi-line Markdown composer state: preview toggle, height limits, attachment Markdown
+├── review.rs            PR diff patch parsing, line/range anchors, suggestion blocks, pending review payloads
 ├── clone.rs             Background `git clone` with progress parsing, sanitized URLs, cancellation,
 │                        partial-folder cleanup and broadcast CloneEvent stream
 ├── git_history.rs       Safe Git invocation logging: redaction/truncation and `git_command_history` records
@@ -34,10 +37,10 @@ src/
 │   ├── rest_repos.rs    Repositories, contents, commits, compare, branches, tags, collaborators, events, users
 │   ├── rest_issues.rs   Issues, comments, labels, milestones, timeline, reactions
 │   ├── rest_pulls.rs    Pull requests, files, commits, reviews, review comments, merge, update branch
-│   ├── rest_actions.rs  Workflows, runs, jobs, logs, cancel, rerun, enable/disable, dispatch
+│   ├── rest_actions.rs  Workflows, runs, jobs, logs, cancel, rerun, enable/disable, dispatch, dispatch input parsing, artifacts
 │   ├── rest_misc.rs     Releases, notifications, search, gists, webhooks, deploy keys, secrets, variables,
 │   │                    organizations, packages, codespaces
-│   ├── graphql.rs       Pinned repos, contribution calendar, Projects v2, review threads + resolve, draft toggle
+│   ├── graphql.rs       Pinned repos, contribution calendar, Projects v2 (read + add item/update field), review threads + resolve, draft toggle
 │   └── sealed_box.rs    libsodium sealed box (crypto_box + blake2) for Actions secrets
 ├── md_images.rs         On-demand Markdown image and SVG badge downloader: global URL cache, public HTTP(S) fetch (8 MB cap, 20 s timeout), raster/SVG decode, broadcast completion events
 ├── terminal.rs          ConPTY sessions (portable-pty), VT100 parser (vt100), query replies, TerminalManager
@@ -58,7 +61,7 @@ src/
     ├── style.rs         Material 3-inspired widget styles and shape scale (buttons, inputs, cards, dialogs, badges, scrollbars, title/status bar)
     ├── common.rs        Building blocks: page/card/section, text tokens, inputs, search bar, textarea, tabs, states,
     │                    markdown subset renderer, diff viewer, modal frame, avatar
-    ├── shell.rs         Window composition: top app bar, navigation drawer, status bar, toasts, screen dispatch, overlays
+    ├── shell.rs         Window composition: top app bar, 12-destination navigation drawer, hub tab strips, status bar, toasts, screen dispatch, overlays, brand-kit marks
     ├── tutorial.rs      Six-step first-run/guest welcome tour overlay and step content
     ├── markdown.rs      Markdown renderer (inline spans, code blocks, tables, lists, quotes, downloaded images and SVG badges, link chips for failed loads)
     ├── ports.rs         Ports & tunnels screen (listeners, quick commands, cloudflared tunnels)
@@ -82,7 +85,7 @@ src/
 - **Clone progress** uses the same broadcast pattern: `clone::start(url, destination)` spawns the async `git clone` with progress output, emits `CloneEvent::{Started, Progress, Done, Cancelled}` on `clone::events()`, and the `clone_event_stream` Iced subscription turns those into `Message::CloneEvent`. `clone::cancel()` sets the active cancellation token and kills the git process; partial destination folders created for the cancelled clone are removed. Closing the window also calls `clone::cancel()`.
 - **Cloudflare credentials** live only in Windows Credential Manager (`Patchwork.Cloudflare`, one target per saved connection). SQLite stores account metadata, labels, active selection and status only. API tokens are never logged, shown after entry or included in command history; the client sends them only in the `Authorization: Bearer` header to `api.cloudflare.com`.
 - **Markdown images** use the same pattern: `md_images::request(url)` starts a one-time download on a dedicated Tokio runtime (public URLs only, no GitHub token), caches the decoded raster or SVG handle, and sends the URL on `md_images::events()`; the `markdown_image_stream` subscription turns that into `Message::MarkdownImageLoaded`, which redraws the view. GitHub `blob` image URLs are converted to `raw.githubusercontent.com` first.
-- **Tick scheduler**: one 200 ms `Subscription` (`Message::Tick`) drives toast expiry, periodic resizes for terminal sessions, system-theme polling, deep-link inbox polling, token expiry checks, OAuth device-flow polling, notification polling (default 60 s, minimum 30 s), auto-fetch (default 10 min, 0 disables) and workflow-run refresh while a run detail is open.
+- **Tick scheduler**: one 200 ms `Subscription` (`Message::Tick`) drives toast expiry, periodic resizes for terminal sessions, system-theme polling, deep-link inbox polling, token expiry checks, OAuth device-flow polling, notification polling (default 60 s, minimum 30 s), auto-fetch (default 10 min, 0 disables), workflow-run refresh while a run detail is open and the background update check (once after startup, then every 24 hours by default).
 - **Animation frames**: a 30 fps `Subscription` (`Message::AnimTick`) is added only while something is moving (`App::subscription` asks `AnimState::active`, plus the ports output reveal and toast enter). It renders the modal/palette open and close transitions (dimmed backdrop fades, panel eases a few pixels), the short route-change fade, the toast rise and the expanded output-panel fade, and prunes finished closing snapshots. When nothing moves the subscription is removed, so the app stays idle.
 
 ## 3. State and navigation
@@ -110,7 +113,7 @@ src/
 - `git::repos_in_folder(root)` returns the root itself and direct child folders that contain a `.git` entry (normal clones, worktrees and submodules), sorted by path. The app registers those paths with `db.local_register` (`INSERT OR IGNORE`, `last_opened = 0`) on startup and when the Local list loads.
 - `Git::new(root)` stores the repository root; every command runs `git -C <root> <args>` (via `PATCHWORK_GIT` or `git` from `PATH`) with a clean non-interactive environment (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`, `LC_ALL=C`). `Git::config_set` places `-C <root>` before the `config` subcommand.
 - **Parsers** (pure functions, unit-tested): porcelain v2 status (`git status --porcelain=v2 --branch -z --untracked-files=all`) handles renamed, conflicted, untracked and path-with-spaces records; NUL/record-separated `git log` output with parents/refs; unified diff into `FileDiff`/hunks; `git blame --line-porcelain`; ahead/behind counts.
-- **Operations**: status, staging, discard, commit/amend, diff variants, branches (create/switch/rename/delete/publish/merge), conflict detection and resolution, abort/continue for merge/rebase, cherry-pick/revert continue, fetch, pull strategies, push, force-with-lease, tags, stashes, remotes, identity, log/graph, compare, blame, show/file history, safe path joins for writing worktree files.
+- **Operations**: status, staging, discard, commit/amend, diff variants, branches (create/switch/rename/delete/publish/merge), conflict detection and resolution, start/continue/abort for merge, rebase, cherry-pick and revert (accepting identity overrides for their commits), Undo last commit (`reset --soft HEAD~1`), fetch, pull strategies, push, force-with-lease, tags, stashes, remotes (add/edit/remove), identity, log/graph, compare, blame, show/file history, safe path joins for writing worktree files.
 - Dangerous operations (discard, delete branch, force push, delete repo, transfer, destructive remote actions) go through `Modal::Confirm` / `PendingAction`, executed by `update::misc::execute_pending`.
 
 ## 6. Local database (`src/db.rs`)
@@ -153,7 +156,7 @@ SQLite file at `%LOCALAPPDATA%\Patchwork\patchwork.db` (`util::db_path()`), open
 
 ## 10. Updater
 
-- `check_updates_task` reads `settings.update_repo` (`owner/repo`, optional `https://github.com/` prefix stripped) and asks the GitHub Releases API for the latest release, comparing versions (`version_is_newer`). Asset preference: `*setup.exe`, then any `.exe`, then `.msi`.
+- `check_updates_task` reads `settings.update_repo` (`owner/repo`, optional `https://github.com/` prefix stripped; default `Plutonium-Workshop/patchwork`) and asks the GitHub Releases API for the latest release, comparing versions (`version_is_newer`). Asset preference: `*setup.exe`, then any `.exe`, then `.msi`. A background check runs once after startup and then every 24 hours while the app is open; a newer release shows the title-bar update button.
 - `download_update_task` streams the asset to `%LOCALAPPDATA%\Patchwork\updates` with a size cap (64 MB) and reports the saved path.
 - `install_downloaded_update` (`src/update/self_update.rs`) writes a hidden PowerShell helper (`apply-update.ps1`, UTF-8 with BOM for Windows PowerShell 5.1) and launches it with a hidden `powershell.exe`. Before launching, `validate_installer_file` checks the download: `.exe` files must start with `MZ`, `.msi` files must start with the OLE header; invalid downloads are deleted and reported as a download error instead of closing the app. The helper takes an exclusive lock file (`apply-update.lock`), waits up to 30 s for the current PID to exit, runs `.exe` installers with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` (or `msiexec /i <file> /qn /norestart` for `.msi`), logs start, launch errors and the installer exit code, shows a **Patchwork update failed** dialog when the installer exit code is non-zero, resolves the install folder from the Inno uninstall key `{7E2B1F4C-9A3D-4C6E-B0F5-2D8A6C1E4B97}_is1` (preferring the entry whose `DisplayVersion` matches the release version and falling back to the current exe path), restarts Patchwork and deletes the installer, lock and helper. `UpdateMsg::InstallStarted(Ok)` saves settings, closes terminals and stops managed ports before `iced::exit()`; on `Err` the cached package is deleted so the next attempt downloads it again.
 - `App::new` calls `cleanup_stale_files` to remove old update packages and helper files while keeping `last-update.log`; it skips cleanup while the helper holds the lock file. The Settings flow confirms first (`PendingAction::InstallUpdate`), downloads and then starts the helper automatically; a failed start clears the downloaded package so **Update and restart** downloads it again.
