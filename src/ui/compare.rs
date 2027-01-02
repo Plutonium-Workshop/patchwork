@@ -247,13 +247,16 @@ pub fn view(app: &App) -> El<'_> {
         .compare_repo()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
     let actions = vec![
-        ui::btn_icon(c, "refresh", Some("Refresh"), Some(Message::Command(CommandId::Refresh)), ButtonKind::Secondary),
-        ui::btn_icon(c, "commit", Some("History"), Some(Message::Nav(Route::History)), ButtonKind::Secondary),
-        ui::btn_icon(c, "folder-open", Some("Local changes"), Some(Message::Nav(Route::Local)), ButtonKind::Ghost),
+        ui::tip(
+            c,
+            ui::icon_btn(c, "refresh", Some(Message::Command(CommandId::Refresh)), ButtonKind::Ghost),
+            "Refresh compare data",
+        ),
+        ui::btn_icon_sm(c, "commit", "History", Some(Message::Nav(Route::History)), ButtonKind::Secondary),
     ];
     let subtitle = match &repo {
-        Some(r) => format!("{r} · compare branches, commits and file changes"),
-        None => "compare branches, commits and file changes".to_string(),
+        Some(r) => r.clone(),
+        None => "Select branches and commits to compare".to_string(),
     };
     let content: El<'_> = if app.compare_repo().is_none() {
         Column::new()

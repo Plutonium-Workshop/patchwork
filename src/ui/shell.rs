@@ -7,7 +7,7 @@ use crate::github;
 use crate::message::Message;
 use crate::state::{LoginMsg, PaletteMsg, Route};
 use crate::theme::Colors;
-use crate::ui::common::{self, hfill, icons, text, El};
+use crate::ui::common::{self, hfill, icon_btn, icons, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use crate::ui::{
     actions, activity, branches, cloudflare, compare, dashboard, editor, git_history, history, issues, local, login, modals,
@@ -17,8 +17,8 @@ use crate::ui::{
 use iced::widget::{button, container, opaque, row, stack, Column, Row, Space};
 use iced::{Alignment, Color, Length, Padding};
 
-const TITLEBAR_H: f32 = 56.0;
-const STATUSBAR_H: f32 = 28.0;
+const TITLEBAR_H: f32 = 52.0;
+const STATUSBAR_H: f32 = 24.0;
 
 /// Root view: main window layers plus overlays (palette, modal, toasts).
 pub fn view(app: &App) -> El<'_> {
@@ -99,16 +99,16 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
     let mut bar = Row::new()
         .height(TITLEBAR_H)
         .align_y(Alignment::Center)
-        .spacing(8)
-        .padding([0, 14]);
+        .spacing(6)
+        .padding([0, 12]);
 
-    let mut brand = Row::new().spacing(9).align_y(Alignment::Center).push(common::brand_logo(26.0));
+    let mut brand = Row::new().spacing(8).align_y(Alignment::Center).push(common::brand_logo(24.0));
     if app.sidebar_visible {
-        brand = brand.push(text("Patchwork".to_string()).size(15).color(c.text).font(common_bold()));
+        brand = brand.push(text("Patchwork".to_string()).size(14.5).color(c.text).font(common_bold()));
     }
     bar = bar.push(
         button(brand)
-            .padding([7, if app.sidebar_visible { 12 } else { 10 }])
+            .padding([6, if app.sidebar_visible { 10 } else { 8 }])
             .style(move |t, s| style::titlebar_icon_button(&cc, home_active)(t, s))
             .on_press(Message::Nav(Route::Dashboard)),
     );
@@ -147,14 +147,13 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
         bar = bar.push(
             container(common::search_bar(
                 c,
-                "Search GitHub…  (Enter)",
+                "Search GitHub…",
                 &app.global_search,
                 Message::GlobalSearchChanged,
                 Some(Message::GlobalSearchSubmit),
             ))
-            .width(Length::Fixed(280.0)),
+            .width(Length::Fixed(260.0)),
         );
-        bar = bar.push(common::gap(4.0, 0.0));
     }
 
     bar = bar.push(common::btn_icon(
@@ -163,13 +162,6 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
         Some("Commands"),
         Some(Message::Palette(PaletteMsg::Open)),
         ButtonKind::Secondary,
-    ));
-    bar = bar.push(common::icon_btn_tip(
-        c,
-        "fa-circle-question",
-        "Keyboard shortcuts (Ctrl+/)",
-        Some(Message::Command(crate::state::CommandId::OpenSettingsSection(crate::state::SettingsSection::Shortcuts))),
-        ButtonKind::Ghost,
     ));
 
     if app.signed_in() {
@@ -185,22 +177,12 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
         }
         if let Some(acc) = &app.active_account {
             let login = acc.login.clone();
-            let raw_label = if acc.name.trim().is_empty() { acc.login.clone() } else { acc.name.clone() };
-            let label = truncate_label(&raw_label, 12);
-            bar = bar.push(common::gap(2.0, 0.0));
-            bar = bar.push(
-                button(
-                    Row::new()
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .push(common::avatar_img(app, &acc.avatar_url, &acc.login, 26.0))
-                        .push(text(label).size(13).color(c.text))
-                        .push(common::icons::icon("chevron-down", 14.0, c.text_muted)),
-                )
-                .padding([5, 12])
+            let profile_btn: El<'_> = button(common::avatar_img(app, &acc.avatar_url, &acc.login, 26.0))
+                .padding(3)
                 .style(move |t, s| style::pill_button(&cc, false)(t, s))
-                .on_press(Message::Nav(Route::Profile { login })),
-            );
+                .on_press(Message::Nav(Route::Profile { login: login.clone() }))
+                .into();
+            bar = bar.push(common::tip(c, profile_btn, format!("@{} · Open profile", acc.login)));
         }
     } else {
         // Guest mode: show the current mode and a direct way back to the sign-in screen.
@@ -235,7 +217,6 @@ fn truncate_label(label: &str, max_chars: usize) -> String {
     }
 }
 
-
 // ---------- Sidebar ----------
 
 fn sidebar<'a>(app: &'a App) -> El<'a> {
@@ -243,7 +224,7 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
     let cc = *c;
     let width = app.settings.sidebar_width.clamp(180.0, 420.0);
 
-    let mut nav = Column::new().spacing(3).padding([10, 12]).width(Length::Fill);
+    let mut nav = Column::new().spacing(2).padding([8, 10]).width(Length::Fill);
     // Navigation drawer: one short destination per row with clear grouped labels. Secondary
     // screens remain reachable from Profile, Settings or the command palette.
     nav = nav.push(nav_item(app, "Home", "fa-house", Route::Dashboard, None));
@@ -256,24 +237,6 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
     nav = nav.push(nav_item(app, "Notifications", "fa-bell", Route::Notifications, Some(app.unread_notifications)));
 
     nav = nav.push(sidebar_label(c, "Local"));
-    if let Some(repo) = &app.local.current {
-        let short = if repo.name.len() > 22 { format!("{}…", &repo.name[..21]) } else { repo.name.clone() };
-        let chip = container(
-            Row::new()
-                .spacing(7)
-                .align_y(Alignment::Center)
-                .push(icons::icon("fa-folder-open", 13.0, c.text_muted))
-                .push(text(short).size(12).color(c.text_secondary).font(common::MONO)),
-        )
-        .padding([5, 10])
-        .width(Length::Fill)
-        .style(move |_t| container::Style {
-            background: Some(iced::Background::Color(cc.input_bg)),
-            border: iced::Border { color: cc.border, width: 1.0, radius: 8.0.into() },
-            ..container::Style::default()
-        });
-        nav = nav.push(container(chip).padding(Padding { top: 2.0, bottom: 4.0, left: 0.0, right: 0.0 }).width(Length::Fill));
-    }
     nav = nav.push(nav_item(app, "Local changes", "fa-code-commit", Route::Local, None));
     nav = nav.push(nav_item(app, "Branches", "fa-code-branch", Route::Branches, None));
     nav = nav.push(nav_item(app, "Stashes", "fa-box-archive", Route::Stashes, None));
@@ -294,35 +257,22 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
         .style(move |_t, _s| style::scrollable_style(&cc))
         .height(Length::Fill);
 
-    // The footer keeps Settings and the sidebar toggle in one predictable place. The whole
-    // toggle row is clickable, not only its icon.
+    // The footer keeps Settings and a compact sidebar toggle in one predictable place.
+    let collapse = common::tip(
+        c,
+        icon_btn(c, "fa-table-columns", Some(Message::SidebarToggle), ButtonKind::Ghost),
+        "Hide sidebar (Ctrl+B)",
+    );
     let footer = Column::new()
         .spacing(4)
-        .padding(Padding { top: 0.0, bottom: 8.0, left: 12.0, right: 12.0 })
+        .padding(Padding { top: 6.0, bottom: 8.0, left: 10.0, right: 10.0 })
         .push(container(Space::new(Length::Fill, Length::Fixed(1.0))).width(Length::Fill).style(move |_t| style::divider(&cc)))
-        .push(container(nav_item(app, "Settings", "fa-gear", Route::Settings, None)).padding(Padding { top: 6.0, bottom: 0.0, left: 0.0, right: 0.0 }))
         .push(
-            button(
-                Row::new()
-                    .spacing(12)
-                    .align_y(Alignment::Center)
-                    .push(icons::icon("fa-table-columns", 16.0, c.text_muted))
-                    .push(text("Hide sidebar".to_string()).size(13).color(c.text_secondary))
-                    .push(hfill())
-                    .push(
-                        container(text("Ctrl+B".to_string()).size(10.5).color(c.text_muted).font(common::MONO))
-                            .padding([3, 7])
-                            .style(move |_t| container::Style {
-                                background: Some(iced::Background::Color(cc.input_bg)),
-                                border: iced::Border { color: cc.border, width: 1.0, radius: 6.0.into() },
-                                ..container::Style::default()
-                            }),
-                    ),
-            )
-            .width(Length::Fill)
-            .padding([8, 12])
-            .style(move |t, s| style::button_style(&cc, ButtonKind::Subtle)(t, s))
-            .on_press(Message::SidebarToggle),
+            Row::new()
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .push(container(nav_item(app, "Settings", "fa-gear", Route::Settings, None)).width(Length::Fill))
+                .push(collapse),
         );
 
     container(
@@ -339,8 +289,8 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
 }
 
 fn sidebar_label<'a>(c: &Colors, label: &str) -> El<'a> {
-    container(text(label.to_uppercase()).size(11).color(c.text_muted).font(common_bold()))
-        .padding(Padding { top: 14.0, bottom: 5.0, left: 14.0, right: 10.0 })
+    container(text(label.to_uppercase()).size(10.5).color(c.text_muted).font(common_bold()))
+        .padding(Padding { top: 8.0, bottom: 3.0, left: 12.0, right: 8.0 })
         .width(Length::Fill)
         .into()
 }
@@ -354,12 +304,12 @@ fn nav_item<'a>(app: &'a App, label: &str, icon_name: &str, route: Route, badge:
     };
     let fg = if active { c.accent } else { c.text_secondary };
     let mut content = Row::new()
-        .spacing(12)
+        .spacing(10)
         .align_y(Alignment::Center)
-        .push(icons::icon(icon_name, 18.0, fg))
+        .push(icons::icon(icon_name, 17.0, fg))
         .push(
             text(label.to_string())
-                .size(13.5)
+                .size(13.0)
                 .color(if active { c.accent } else { c.text_secondary })
                 .font(if active { common_bold() } else { iced::Font::DEFAULT }),
         )
@@ -371,7 +321,7 @@ fn nav_item<'a>(app: &'a App, label: &str, icon_name: &str, route: Route, badge:
     }
     button(content)
         .width(Length::Fill)
-        .padding([10, 12])
+        .padding([6, 10])
         .style(move |t, s| style::nav_item(&cc, active)(t, s))
         .on_press(Message::Nav(route))
         .into()
@@ -382,44 +332,35 @@ fn nav_item<'a>(app: &'a App, label: &str, icon_name: &str, route: Route, badge:
 fn statusbar<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
     let cc = *c;
-    let mut left = Row::new().spacing(12).align_y(Alignment::Center);
+    let mut left = Row::new().spacing(10).align_y(Alignment::Center);
     if let Some(repo) = &app.local.current {
-        left = left.push(text(repo.name.clone()).size(11.5).color(c.text_secondary));
-        match app.local.status.ready() {
-            Some(st) => {
-                left = left.push(text(format!("branch {}", st.branch)).size(11.5).color(c.text_muted));
-                let changed = st.files.len();
-                left = left.push(
-                    text(format!("{changed} changed"))
-                        .size(11.5)
-                        .color(if changed > 0 { c.warning } else { c.text_muted }),
-                );
-                if st.ahead > 0 || st.behind > 0 {
-                    left = left.push(text(format!("↑{} ↓{}", st.ahead, st.behind)).size(11.5).color(c.text_muted));
-                }
-            }
-            None => {
-                left = left.push(text(repo.path.display().to_string()).size(11.5).color(c.text_muted));
+        left = left.push(text(repo.name.clone()).size(11.0).color(c.text_secondary));
+        if let Some(st) = app.local.status.ready() {
+            left = left.push(text(format!("branch {}", st.branch)).size(11.0).color(c.text_muted));
+            let changed = st.files.len();
+            left = left.push(
+                text(format!("{changed} changed"))
+                    .size(11.0)
+                    .color(if changed > 0 { c.warning } else { c.text_muted }),
+            );
+            if st.ahead > 0 || st.behind > 0 {
+                left = left.push(text(format!("↑{} ↓{}", st.ahead, st.behind)).size(11.0).color(c.text_muted));
             }
         }
     } else {
-        left = left.push(text("No local repository open".to_string()).size(11.5).color(c.text_muted));
+        left = left.push(text("No local repository open".to_string()).size(11.0).color(c.text_muted));
     }
 
+    // Secondary readouts (theme, version) live in Settings. The status bar only warns when
+    // the GitHub API quota is low, so normal runs stay quiet.
     let rate = github::current_rate();
     let low = rate.limit > 0 && rate.remaining.saturating_mul(5) < rate.limit;
-    let right = Row::new()
-        .spacing(14)
-        .align_y(Alignment::Center)
-        .push(
-            text(format!("API {}/{}", rate.remaining, rate.limit))
-                .size(11.5)
-                .color(if low { c.warning } else { c.text_muted }),
-        )
-        .push(text(format!("{} · {}", app.settings.theme.label(), app.settings.accent.label())).size(11.5).color(c.text_muted))
-        .push(text(format!("v{}", env!("CARGO_PKG_VERSION"))).size(11.5).color(c.text_muted));
+    let mut right = Row::new().spacing(10).align_y(Alignment::Center);
+    if low {
+        right = right.push(text(format!("GitHub API low: {}/{} left", rate.remaining, rate.limit)).size(11.0).color(c.warning));
+    }
 
-    container(row(vec![left.into(), hfill(), right.into()]).align_y(Alignment::Center).padding([0, 14]))
+    container(row(vec![left.into(), hfill(), right.into()]).align_y(Alignment::Center).padding([0, 12]))
         .width(Length::Fill)
         .height(STATUSBAR_H)
         .style(move |_t| style::statusbar(&cc))

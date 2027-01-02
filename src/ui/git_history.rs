@@ -4,7 +4,7 @@
 use crate::app::App;
 use crate::db::GitCommandRow;
 use crate::message::Message;
-use crate::state::{GitHistoryFilter, GitHistoryMsg, Load, Route};
+use crate::state::{GitHistoryFilter, GitHistoryMsg, Load};
 use crate::theme::Colors;
 use crate::ui::common::{self as ui, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
@@ -27,15 +27,18 @@ pub fn view(app: &App) -> El<'_> {
     let st = &app.git_history;
     let entries_count = st.entries.ready().map(|e| e.len()).unwrap_or(0);
     let actions = vec![
-        ui::btn_icon(c, "refresh", Some("Refresh"), Some(hmsg(GitHistoryMsg::Refresh)), ButtonKind::Secondary),
-        ui::btn_icon(
+        ui::tip(
+            c,
+            ui::icon_btn(c, "refresh", Some(hmsg(GitHistoryMsg::Refresh)), ButtonKind::Ghost),
+            "Refresh command history",
+        ),
+        ui::btn_icon_sm(
             c,
             "trash",
-            Some("Clear history"),
+            "Clear history",
             if entries_count > 0 { Some(hmsg(GitHistoryMsg::Clear)) } else { None },
             ButtonKind::Ghost,
         ),
-        ui::btn_icon(c, "commit", Some("Local changes"), Some(Message::Nav(Route::Local)), ButtonKind::Ghost),
     ];
 
     let mut col = Column::new().spacing(12).width(Length::Fill);
@@ -67,7 +70,7 @@ pub fn view(app: &App) -> El<'_> {
 
     col = col.push(ui::small(
         c,
-        "History records Git operations run through Patchwork. Tokens, URL credentials and sensitive arguments are redacted before saving. Outputs are stored locally in the Patchwork database.",
+        "Git operations run through Patchwork. Tokens, URL credentials and sensitive arguments are redacted before saving.",
     ));
 
     let selected_id = st.selected;

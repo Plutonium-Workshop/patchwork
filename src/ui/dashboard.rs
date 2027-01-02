@@ -31,13 +31,11 @@ pub fn view(app: &App) -> El<'_> {
         .push(wordmark(c.is_dark, 520.0))
         .push(Space::new(Length::Shrink, Length::Fixed(22.0)))
         .push(text("Choose where to work").size(14).color(c.text_secondary))
-        .push(Space::new(Length::Shrink, Length::Fixed(24.0)))
-        .push(actions)
-        .push(Space::new(Length::Shrink, Length::Fixed(10.0)))
-        .push(small(c, "Local Git works without an account. Sign in for GitHub tools."));
+        .push(Space::new(Length::Shrink, Length::Fixed(22.0)))
+        .push(actions);
 
     if guest {
-        content = content.push(Space::new(Length::Shrink, Length::Fixed(18.0)));
+        content = content.push(Space::new(Length::Shrink, Length::Fixed(20.0)));
         content = content.push(
             container(
                 Row::new()
@@ -49,7 +47,7 @@ pub fn view(app: &App) -> El<'_> {
                             .spacing(2)
                             .width(Length::Fill)
                             .push(text("You are browsing as a guest".to_string()).size(13).color(c.text).font(iced::Font { weight: iced::font::Weight::Semibold, ..iced::Font::DEFAULT }))
-                            .push(text("Local repositories and tools are ready to use. Sign in to add GitHub repositories, issues, pull requests and notifications.".to_string()).size(12).color(c.text_secondary).wrapping(Wrapping::Word)),
+                            .push(text("Local repositories and tools are ready to use. Sign in for GitHub repositories, issues, pull requests and notifications.".to_string()).size(12).color(c.text_secondary).wrapping(Wrapping::Word)),
                     )
                     .push(btn(c, "Sign in", Some(Message::Login(LoginMsg::BackToLogin)), ButtonKind::Secondary)),
             )

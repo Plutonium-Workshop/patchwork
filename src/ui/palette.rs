@@ -46,10 +46,10 @@ pub fn view(app: &App) -> Option<El<'_>> {
     // No `on_submit` here: Enter is already handled globally while the palette is
     // open (`update_palette(PaletteMsg::Execute)`), and adding a second submit path
     // could execute the selected command twice.
-    let search: El<'_> = text_input("Type a command, repository, or workspace…", app.palette.query.as_str())
+    let search: El<'_> = text_input("Search commands, repositories, workspaces…", app.palette.query.as_str())
         .id(text_input::Id::new("patchwork-palette-query"))
         .on_input(|v| Message::Palette(PaletteMsg::Query(v)))
-        .padding([11, 16])
+        .padding([10, 14])
         .size(14)
         .style(move |_t, s| style::search_input(&cc)(_t, s))
         .into();
@@ -77,9 +77,6 @@ pub fn view(app: &App) -> Option<El<'_>> {
             .push(text(e.label.clone()).size(13.5).color(label_color))
             .push(common::hfill());
 
-        if !e.group.is_empty() {
-            row = row.push(text(e.group.to_string()).size(11.0).color(c.text_muted));
-        }
         if !e.hint.is_empty() {
             let hint_box = container(text(e.hint.clone()).size(11.0).color(c.text_muted).font(common::MONO))
                 .padding([2, 7])
@@ -93,7 +90,7 @@ pub fn view(app: &App) -> Option<El<'_>> {
 
         let btn = button(row)
             .width(Length::Fill)
-            .padding([10, 14])
+            .padding([9, 12])
             .style(move |_t, status| {
                 let bg = match status {
                     button::Status::Hovered => Some(if is_sel { Color { a: 0.24, ..cc.accent } } else { cc.hover }),
@@ -111,7 +108,7 @@ pub fn view(app: &App) -> Option<El<'_>> {
         list = list.push(btn);
     }
 
-    let list_height = if entries.is_empty() { 214.0 } else { (entries.len() as f32 * 43.0 + 8.0).clamp(80.0, 420.0) };
+    let list_height = if entries.is_empty() { 210.0 } else { (entries.len() as f32 * 40.0 + 8.0).clamp(80.0, 420.0) };
     let results: El<'_> = scrollable(list)
         .height(Length::Fixed(list_height))
         .width(Length::Fill)
@@ -134,7 +131,7 @@ pub fn view(app: &App) -> Option<El<'_>> {
 
     let dialog = container(
         Column::new()
-            .spacing(10)
+            .spacing(8)
             .width(Length::Fill)
             .push(search_row)
             .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
@@ -142,8 +139,8 @@ pub fn view(app: &App) -> Option<El<'_>> {
             .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
             .push(footer),
     )
-    .width(Length::Fixed(640.0))
-    .padding(16)
+    .width(Length::Fixed(620.0))
+    .padding(14)
     .style(move |_t| style::dialog(&cc));
 
     // Top-centered panel over a dimmed backdrop. Clicking the backdrop closes the

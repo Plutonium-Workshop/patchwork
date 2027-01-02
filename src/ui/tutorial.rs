@@ -29,7 +29,7 @@ const STEPS: [TourStep; TUTORIAL_STEP_COUNT] = [
         body: "Patchwork brings GitHub and local Git into one desktop window. This short tour shows you where everything is and how to get started.",
         tips: &[
             "Use the sidebar on the left to move between sections.",
-            "The top bar holds GitHub search, Commands, help and your account.",
+            "The top bar holds GitHub search, Commands, notifications and your account.",
             "You can reopen this tour at any time from Dashboard, Settings or Commands.",
         ],
         guest_hint: None,
@@ -41,7 +41,7 @@ const STEPS: [TourStep; TUTORIAL_STEP_COUNT] = [
         tips: &[
             "Press Ctrl+K or click Commands to jump to any screen or action.",
             "Press Ctrl+B to hide or show the sidebar.",
-            "Press Ctrl+/ or click ? in the top bar to see every keyboard shortcut.",
+            "Press Ctrl+/ or open Commands to see every keyboard shortcut.",
         ],
         guest_hint: None,
     },
@@ -86,7 +86,7 @@ const STEPS: [TourStep; TUTORIAL_STEP_COUNT] = [
         body: "Everything is a few clicks away. You are ready to start.",
         tips: &[
             "Press Ctrl+K to open Commands and search for any action.",
-            "The ? button opens keyboard shortcuts; Settings changes theme, layout, editor and terminal options.",
+            "Open Commands to find keyboard shortcuts. Settings changes theme, layout, editor and terminal options.",
             "Type 'tour' in Commands, or use the tour button on Dashboard or Settings, to replay this tour.",
         ],
         guest_hint: None,

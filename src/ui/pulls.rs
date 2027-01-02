@@ -64,7 +64,13 @@ pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;
     let st = &app.pulls;
 
-    let refresh = btn_icon(c, "refresh", Some("Refresh"), Some(Message::Pulls(PullsMsg::Refresh)), ButtonKind::Secondary);
+    let refresh = icon_btn_tip(
+        c,
+        "refresh",
+        "Refresh pull requests",
+        Some(Message::Pulls(PullsMsg::Refresh)),
+        ButtonKind::Ghost,
+    );
 
     let mut primary_filters = Row::new().spacing(6).align_y(Alignment::Center);
     for f in [PullListFilter::ReviewRequested, PullListFilter::Created, PullListFilter::Assigned, PullListFilter::AllOpen] {

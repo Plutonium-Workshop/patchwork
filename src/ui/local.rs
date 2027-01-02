@@ -38,30 +38,18 @@ pub fn view(app: &App) -> El<'_> {
 fn local_home<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
     let actions = vec![
-        btn_icon(c, "refresh", Some("Refresh"), Some(lmsg(LocalMsg::RefreshList)), ButtonKind::Ghost),
-        btn_icon(c, "folder-open", Some("Add existing repository"), Some(lmsg(LocalMsg::AddExisting)), ButtonKind::Secondary),
-        btn_icon(c, "download", Some("Clone repository"), Some(lmsg(LocalMsg::ShowCloneDialog)), ButtonKind::Primary),
+        tip(c, icon_btn(c, "refresh", Some(lmsg(LocalMsg::RefreshList)), ButtonKind::Ghost), "Refresh repositories"),
+        btn_icon_sm(c, "folder-open", "Add existing", Some(lmsg(LocalMsg::AddExisting)), ButtonKind::Secondary),
+        btn_icon_sm(c, "download", "Clone repository", Some(lmsg(LocalMsg::ShowCloneDialog)), ButtonKind::Primary),
     ];
     let list: Vec<LocalRepoRow> = app.local.repo_list.clone();
     let body: El<'a> = if list.is_empty() {
-        Column::new()
-            .spacing(10)
-            .width(Length::Fill)
-            .align_x(Alignment::Center)
-            .push(empty(
-                c,
-                "repo",
-                "No local repositories yet",
-                "Add a Git repository from this computer, or clone one from a URL. Repositories you open are listed here; their files stay where they are on disk.",
-            ))
-            .push(
-                Row::new()
-                    .spacing(8)
-                    .align_y(Alignment::Center)
-                    .push(btn_icon(c, "folder-open", Some("Add existing repository"), Some(lmsg(LocalMsg::AddExisting)), ButtonKind::Secondary))
-                    .push(btn_icon(c, "download", Some("Clone repository"), Some(lmsg(LocalMsg::ShowCloneDialog)), ButtonKind::Primary)),
-            )
-            .into()
+        empty(
+            c,
+            "repo",
+            "No local repositories yet",
+            "Add a Git repository from this computer, or clone one from a URL. Files stay where they are on disk.",
+        )
     } else {
         let mut col = Column::new().spacing(8).width(Length::Fill);
         for r in &list {
@@ -146,15 +134,43 @@ fn repo_picker<'a>(app: &'a App) -> El<'a> {
         .as_ref()
         .map(|r| r.path.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // Show short repository names in the picker. Duplicate names get their parent folder
+    // added so they stay distinguishable without repeating full paths in the header.
+    let parent_name = |path: &str| {
+        std::path::Path::new(path)
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let duplicate_names: Vec<&str> = app
+        .local
+        .repo_list
+        .iter()
+        .filter(|r| app.local.repo_list.iter().filter(|o| o.name == r.name).count() > 1)
+        .map(|r| r.name.as_str())
+        .collect();
+    let label_for = |name: &str, path: &str| {
+        if duplicate_names.contains(&name) {
+            let parent = parent_name(path);
+            if parent.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name}  ({parent})")
+            }
+        } else {
+            name.to_string()
+        }
+    };
     let mut options: Vec<RepoPick> = app
         .local
         .repo_list
         .iter()
-        .map(|r| RepoPick { path: r.path.clone(), label: format!("{}  ({})", r.name, r.path) })
+        .map(|r| RepoPick { path: r.path.clone(), label: label_for(&r.name, &r.path) })
         .collect();
     if !cur_path.is_empty() && !options.iter().any(|o| o.path == cur_path) {
         if let Some(cur) = &app.local.current {
-            options.insert(0, RepoPick { path: cur_path.clone(), label: format!("{}  ({})", cur.name, cur_path) });
+            options.insert(0, RepoPick { path: cur_path.clone(), label: label_for(&cur.name, &cur_path) });
         }
     }
     let selected = options.iter().find(|o| o.path == cur_path).cloned();
@@ -179,40 +195,6 @@ fn notice<'a>(c: &Colors, kind: BadgeKind, msg: &str) -> El<'a> {
             ..container::Style::default()
         })
         .into()
-}
-
-fn status_line<'a>(c: &Colors, s: &RepoStatus) -> El<'a> {
-    let mut row = Row::new().spacing(8).align_y(Alignment::Center);
-    if s.detached {
-        row = row.push(badge(c, "Detached HEAD", BadgeKind::Warning));
-        if !s.branch.is_empty() {
-            row = row.push(small(c, format!("at {}", short(&s.branch))));
-        }
-    } else if s.branch.is_empty() {
-        row = row.push(badge(c, "No branch", BadgeKind::Neutral));
-    } else {
-        row = row.push(badge(c, s.branch.clone(), BadgeKind::Accent));
-    }
-    if let Some(up) = &s.upstream {
-        row = row.push(small(c, format!("tracking {up}")));
-    } else if !s.initial && !s.detached {
-        row = row.push(badge(c, "Not published", BadgeKind::Warning));
-    }
-    if s.ahead > 0 {
-        row = row.push(badge(c, format!("{} ahead", s.ahead), BadgeKind::Info));
-    }
-    if s.behind > 0 {
-        row = row.push(badge(c, format!("{} behind", s.behind), BadgeKind::Warning));
-    }
-    if s.initial {
-        row = row.push(badge(c, "No commits yet", BadgeKind::Neutral));
-    }
-    if s.is_clean() {
-        row = row.push(badge(c, "Working tree clean", BadgeKind::Success));
-    } else {
-        row = row.push(badge(c, format!("{} changed file(s)", s.files.len()), BadgeKind::Warning));
-    }
-    row.into()
 }
 
 fn op_banner<'a>(c: &Colors, op: InProgress, conflicts: usize) -> El<'a> {
@@ -263,7 +245,6 @@ fn op_banner<'a>(c: &Colors, op: InProgress, conflicts: usize) -> El<'a> {
 
 fn local_repo_view<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
-    let cc = *c;
     let Some(cur) = app.local.current.as_ref() else {
         return local_home(app);
     };
@@ -274,58 +255,74 @@ fn local_repo_view<'a>(app: &'a App) -> El<'a> {
     let initial = st.map(|s| s.initial).unwrap_or(false);
     let busy = app.local.busy || app.local.committing || app.local.publish_busy;
     let gate = |m: LocalMsg| if busy { None } else { Some(lmsg(m)) };
+    let unpublished = st.is_some() && !initial && !detached && !branch_name.is_empty() && !has_upstream;
 
-    // Title row.
+    // Title row: back, repository name, branch state and a compact repository picker.
     let mut title = Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
-        .push(icon_btn(c, "chevron-left", Some(lmsg(LocalMsg::ShowHome)), ButtonKind::Ghost))
-        .push(icons::icon("repo", 20.0, c.accent))
+        .push(tip(
+            c,
+            icon_btn(c, "chevron-left", Some(lmsg(LocalMsg::ShowHome)), ButtonKind::Ghost),
+            "All repositories",
+        ))
         .push(h1(c, cur.name.clone()));
     if detached {
         title = title.push(badge(c, "Detached HEAD", BadgeKind::Warning));
     } else if !branch_name.is_empty() {
         title = title.push(badge(c, branch_name.clone(), BadgeKind::Accent));
     }
-    if st.is_some() && !initial && !detached && !has_upstream {
+    if unpublished {
         title = title.push(badge(c, "Not published", BadgeKind::Warning));
     }
     title = title.push(hfill()).push(repo_picker(app));
 
-    // Primary Git actions (sync row) and repository tools/open actions (second row), so the
-    // larger pill buttons never overflow the header at the minimum window width.
-    let mut actions = Row::new().spacing(6).align_y(Alignment::Center);
-    actions = actions.push(btn_icon(c, "download", Some("Fetch"), gate(LocalMsg::Fetch), ButtonKind::Secondary));
-    actions = actions.push(btn_icon(c, "chevron-down", Some("Pull"), gate(LocalMsg::Pull), ButtonKind::Secondary));
-    actions = actions.push(btn_icon(c, "upload", Some("Push"), gate(LocalMsg::Push), ButtonKind::Primary));
-    if !detached && !initial && !branch_name.is_empty() && !has_upstream {
-        actions = actions.push(btn_icon(
-            c,
-            "upload",
-            Some("Publish branch"),
-            gate(LocalMsg::PublishBranch),
-            ButtonKind::Primary,
-        ));
+    // One quiet metadata line replaces the old stack of status badges.
+    let mut path_row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(text(cur.path.display().to_string()).size(11.5).color(c.text_muted).font(MONO));
+    if let Some(s) = st {
+        if let Some(up) = &s.upstream {
+            path_row = path_row.push(small(c, format!("· tracking {up}")));
+        }
+        if s.ahead > 0 {
+            path_row = path_row.push(small(c, format!("· {} ahead", s.ahead)));
+        }
+        if s.behind > 0 {
+            path_row = path_row.push(small(c, format!("· {} behind", s.behind)));
+        }
+        if s.initial {
+            path_row = path_row.push(small(c, "· no commits yet"));
+        }
     }
-    if !detached && has_upstream {
-        actions = actions.push(btn_sm(c, "Force push", gate(LocalMsg::PushForce), ButtonKind::Ghost));
-    }
-    actions = actions.push(icon_btn(c, "refresh", gate(LocalMsg::Refresh), ButtonKind::Ghost));
 
-    let mut open_actions = Row::new().spacing(4).align_y(Alignment::Center);
-    open_actions = open_actions.push(btn_sm(c, "All repositories", Some(lmsg(LocalMsg::ShowHome)), ButtonKind::Secondary));
+    // Primary Git actions. An unpublished branch offers Publish instead of Push and
+    // Force push, so the common sync row stays compact.
+    let mut actions = Row::new().spacing(6).align_y(Alignment::Center);
+    actions = actions.push(btn_icon_sm(c, "download", "Fetch", gate(LocalMsg::Fetch), ButtonKind::Secondary));
+    actions = actions.push(btn_icon_sm(c, "chevron-down", "Pull", gate(LocalMsg::Pull), ButtonKind::Secondary));
+    if unpublished {
+        actions = actions.push(btn_icon_sm(c, "upload", "Publish branch", gate(LocalMsg::PublishBranch), ButtonKind::Primary));
+    } else {
+        actions = actions.push(btn_icon_sm(c, "upload", "Push", gate(LocalMsg::Push), ButtonKind::Primary));
+        if !detached && has_upstream {
+            actions = actions.push(btn_sm(c, "Force push", gate(LocalMsg::PushForce), ButtonKind::Ghost));
+        }
+    }
+    actions = actions.push(tip(c, icon_btn(c, "refresh", gate(LocalMsg::Refresh), ButtonKind::Ghost), "Refresh repository"));
+
+    // Repository shortcuts. History and Compare remain in the sidebar; All repositories is
+    // the back button beside the title.
+    let mut open_actions = Row::new().spacing(2).align_y(Alignment::Center);
     open_actions = open_actions.push(btn_sm(c, "Explorer", Some(lmsg(LocalMsg::OpenInExplorer)), ButtonKind::Ghost));
     open_actions = open_actions.push(btn_sm(c, "Editor", Some(lmsg(LocalMsg::OpenInEditor)), ButtonKind::Ghost));
     open_actions = open_actions.push(btn_sm(c, "Terminal", Some(lmsg(LocalMsg::OpenInTerminal)), ButtonKind::Ghost));
-    open_actions = open_actions.push(btn_sm(c, "History", Some(lmsg(LocalMsg::OpenHistory)), ButtonKind::Ghost));
-    open_actions = open_actions.push(btn_sm(c, "Compare", Some(lmsg(LocalMsg::OpenCompare)), ButtonKind::Ghost));
     open_actions = open_actions.push(btn_sm(c, "GitHub", Some(lmsg(LocalMsg::OpenGitHubRepo)), ButtonKind::Ghost));
     open_actions = open_actions.push(btn_sm(c, "Browser", Some(lmsg(LocalMsg::OpenInBrowser)), ButtonKind::Ghost));
 
-    let path_row = text(cur.path.display().to_string()).size(11.5).color(c.text_muted).font(MONO);
-
     let header = Column::new()
-        .spacing(8)
+        .spacing(6)
         .width(Length::Fill)
         .push(title)
         .push(path_row)
@@ -365,11 +362,9 @@ fn local_repo_view<'a>(app: &'a App) -> El<'a> {
         .spacing(0)
         .width(Length::Fill)
         .height(Length::Fill)
-        .push(container(header).padding(iced::Padding { top: 20.0, right: 24.0, bottom: 14.0, left: 24.0 }).width(Length::Fill))
-        .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
-        .push(container(tabs(c, tab_items)).padding(iced::Padding { top: 10.0, right: 24.0, bottom: 8.0, left: 24.0 }).width(Length::Fill))
-        .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
-        .push(scroll(c, container(body).padding(24).width(Length::Fill)))
+        .push(container(header).padding(iced::Padding { top: 16.0, right: 24.0, bottom: 6.0, left: 24.0 }).width(Length::Fill))
+        .push(container(tabs(c, tab_items)).padding(iced::Padding { top: 4.0, right: 24.0, bottom: 8.0, left: 24.0 }).width(Length::Fill))
+        .push(scroll(c, container(body).padding(iced::Padding { top: 8.0, right: 24.0, bottom: 24.0, left: 24.0 }).width(Length::Fill)))
         .into()
 }
 
@@ -642,8 +637,6 @@ fn changes_tab<'a>(app: &'a App) -> El<'a> {
         return col.push(el).into();
     };
 
-    col = col.push(status_line(c, status));
-
     if let Some(panel) = diff_panel(app) {
         col = col.push(panel);
     }
@@ -662,7 +655,7 @@ fn changes_tab<'a>(app: &'a App) -> El<'a> {
             c,
             "check",
             "No changes in the working tree",
-            "Edit files in your editor or the integrated terminal, then return here to stage and commit. Fetch, pull and push stay available above.",
+            "Edit files in your editor or terminal, then return here to stage and commit.",
         ));
     }
 

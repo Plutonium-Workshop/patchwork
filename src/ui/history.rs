@@ -570,9 +570,12 @@ pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;
     let repo = repo_name(app);
     let actions = vec![
-        ui::btn_icon(c, "refresh", Some("Refresh"), Some(Message::Command(CommandId::Refresh)), ButtonKind::Secondary),
-        ui::btn_icon(c, "layers", Some("Compare"), Some(Message::Nav(Route::Compare)), ButtonKind::Secondary),
-        ui::btn_icon(c, "folder-open", Some("Local changes"), Some(Message::Nav(Route::Local)), ButtonKind::Ghost),
+        ui::tip(
+            c,
+            ui::icon_btn(c, "refresh", Some(Message::Command(CommandId::Refresh)), ButtonKind::Ghost),
+            "Refresh history",
+        ),
+        ui::btn_icon_sm(c, "layers", "Compare", Some(Message::Nav(Route::Compare)), ButtonKind::Secondary),
     ];
     let subtitle = match &repo {
         Some(r) => format!("{r} · commit graph, details and blame"),

@@ -16,20 +16,22 @@ pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;
     let signed_in = app.signed_in();
 
-    let mut actions: Vec<El<'_>> = vec![btn_icon(
-        c,
-        "refresh",
-        Some("Refresh"),
-        signed_in.then_some(Message::Repos(ReposMsg::Refresh)),
-        ButtonKind::Secondary,
-    )];
-    actions.push(btn_icon(
-        c,
-        "plus",
-        Some("New repository"),
-        signed_in.then_some(Message::Repos(ReposMsg::OpenCreateRepo)),
-        ButtonKind::Primary,
-    ));
+    let actions: Vec<El<'_>> = vec![
+        icon_btn_tip(
+            c,
+            "refresh",
+            "Refresh repositories",
+            signed_in.then_some(Message::Repos(ReposMsg::Refresh)),
+            ButtonKind::Ghost,
+        ),
+        btn_icon_sm(
+            c,
+            "plus",
+            "New repository",
+            signed_in.then_some(Message::Repos(ReposMsg::OpenCreateRepo)),
+            ButtonKind::Primary,
+        ),
+    ];
 
     let tabs_row = tabs(
         c,
@@ -60,22 +62,20 @@ pub fn view(app: &App) -> El<'_> {
 
     let cc = *c;
     let titles = Column::new()
-        .spacing(4)
+        .spacing(2)
         .width(Length::Fill)
         .push(h1(c, "Repositories"))
-        .push(text("Browse your repositories, starred projects, and recent visits.".to_string()).size(13).color(c.text_secondary));
+        .push(text("Browse your repositories, starred projects, and recent visits.".to_string()).size(12.5).color(c.text_secondary));
     let head = row![titles]
         .extend(actions)
-        .spacing(12)
+        .spacing(6)
         .align_y(Alignment::End);
 
     let col = Column::new()
         .spacing(0)
-        .push(container(head).padding(iced::Padding { top: 22.0, right: 24.0, bottom: 16.0, left: 24.0 }).width(Length::Fill))
-        .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
-        .push(container(tabs_row).padding(iced::Padding { top: 12.0, right: 24.0, bottom: 6.0, left: 24.0 }).width(Length::Fill))
-        .push(gap(0.0, 10.0))
-        .push(scroll(c, container(body).padding(iced::Padding { top: 0.0, right: 24.0, bottom: 24.0, left: 24.0 }).width(Length::Fill)))
+        .push(container(head).padding(iced::Padding { top: 18.0, right: 24.0, bottom: 10.0, left: 24.0 }).width(Length::Fill))
+        .push(container(tabs_row).padding(iced::Padding { top: 2.0, right: 24.0, bottom: 8.0, left: 24.0 }).width(Length::Fill))
+        .push(scroll(c, container(body).padding(iced::Padding { top: 8.0, right: 24.0, bottom: 24.0, left: 24.0 }).width(Length::Fill)))
         .width(Length::Fill)
         .height(Length::Fill);
     container(col).width(Length::Fill).height(Length::Fill).style(move |_t| style::app_bg(&cc)).into()
@@ -158,7 +158,7 @@ fn filter_and_sort<'a>(app: &App, repos: &'a [Repo]) -> Vec<&'a Repo> {
 
 fn repo_panel<'a>(app: &'a App, load: &'a Load<Vec<Repo>>, empty_title: &str, empty_detail: &str, allow_clone: bool) -> El<'a> {
     let c = &app.colors;
-    let filter = input(c, "Filter by name, description or language…", &app.repos.filter, |v| {
+    let filter = input(c, "Filter repositories…", &app.repos.filter, |v| {
         Message::Repos(ReposMsg::Filter(v))
     });
 
@@ -264,10 +264,7 @@ fn explore_panel(app: &App) -> El<'_> {
     Column::new()
         .spacing(12)
         .width(Length::Fill)
-        .push(muted(
-            c,
-            "Leave the query empty and press Search to list widely starred repositories that were pushed recently.",
-        ))
+        .push(muted(c, "Leave the query empty to list popular, recently updated repositories."))
         .push(search_box)
         .push(list)
         .into()
@@ -380,7 +377,13 @@ fn repo_card<'a>(app: &'a App, repo: &Repo, allow_clone: bool) -> El<'a> {
             ButtonKind::Ghost,
         ));
     }
-    top = top.push(btn_sm(c, "Browser", Some(Message::OpenUrl(html_url)), ButtonKind::Ghost));
+    top = top.push(icon_btn_tip(
+        c,
+        "external",
+        "Open on GitHub",
+        Some(Message::OpenUrl(html_url)),
+        ButtonKind::Ghost,
+    ));
 
     let mut col = Column::new().spacing(8).push(top);
     let desc = repo.description_text();

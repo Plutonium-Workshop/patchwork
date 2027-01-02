@@ -38,25 +38,14 @@ pub fn view(app: &App) -> El<'_> {
             .into();
         return ui::page(c, "Stashes", Some("Stash manager"), vec![], content);
     }
-    let repo = app.local.current.as_ref().map(|r| (r.name.clone(), r.path.clone())).unwrap_or_default();
-    let actions = vec![
-        ui::btn_icon(c, "refresh", Some("Refresh"), Some(lmsg(LocalMsg::Refresh)), ButtonKind::Secondary),
-        ui::btn_icon(c, "commit", Some("Local changes"), Some(Message::Nav(Route::Local)), ButtonKind::Ghost),
-        ui::btn_icon(c, "layers", Some("History"), Some(Message::Nav(Route::History)), ButtonKind::Ghost),
-    ];
-    let subtitle = format!("{} · create, inspect and restore stashed changes", repo.0);
+    let repo = app.local.current.as_ref().map(|r| r.name.clone()).unwrap_or_default();
+    let actions = vec![ui::tip(
+        c,
+        ui::icon_btn(c, "refresh", Some(lmsg(LocalMsg::Refresh)), ButtonKind::Ghost),
+        "Refresh stashes",
+    )];
+    let subtitle = repo;
     let mut col = Column::new().spacing(12).width(Length::Fill);
-
-    col = col.push(
-        Row::new()
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(ui::icons::icon("folder", 14.0, c.accent))
-            .push(text(repo.0.clone()).size(13).color(c.text).font(SEMI))
-            .push(ui::mono(c, repo.1.display().to_string(), 11.5))
-            .push(ui::hfill())
-            .push(ui::btn_sm(c, "Branch manager", Some(Message::Nav(Route::Branches)), ButtonKind::Ghost)),
-    );
 
     if let Some(res) = &app.local.op_result {
         let (kind, title, body) = match res {
@@ -67,21 +56,21 @@ pub fn view(app: &App) -> El<'_> {
             }
         };
         let fg = ui::badge_fg(c, kind);
-        let cc = *c;
-        let banner = container(
-            Column::new()
-                .spacing(4)
-                .width(Length::Fill)
-                .push(
-                    Row::new()
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .push(ui::icons::icon(if kind == BadgeKind::Success { "check" } else { "alert" }, 15.0, fg))
-                        .push(text(title).size(13).color(c.text).font(SEMI)),
-                )
-                .push(text(body.clone()).size(12.5).color(c.text_secondary).wrapping(iced::widget::text::Wrapping::Word))
-                .push(ui::small(c, "If Git reported conflicts, the stash was kept. Open Local changes to resolve the conflicted files, stage them, then apply or pop the stash again.")),
-        )
+        let mut banner_col = Column::new()
+            .spacing(4)
+            .width(Length::Fill)
+            .push(
+                Row::new()
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .push(ui::icons::icon(if kind == BadgeKind::Success { "check" } else { "alert" }, 15.0, fg))
+                    .push(text(title).size(13).color(c.text).font(SEMI)),
+            )
+            .push(text(body.clone()).size(12.5).color(c.text_secondary).wrapping(iced::widget::text::Wrapping::Word));
+        if kind == BadgeKind::Warning {
+            banner_col = banner_col.push(ui::small(c, "The stash was kept. Resolve the conflicted files in Local changes, stage them, then apply or pop the stash again."));
+        }
+        let banner = container(banner_col)
         .padding([9, 12])
         .width(Length::Fill)
         .style(move |_t| container::Style {
@@ -96,14 +85,13 @@ pub fn view(app: &App) -> El<'_> {
                 .push(banner)
                 .push(ui::btn_sm(c, "Open Local changes", Some(Message::Nav(Route::Local)), ButtonKind::Secondary)),
         );
-        let _ = cc;
     }
 
     // Create stash card
     let no_changes = app.local.status.ready().map(|s| s.files.is_empty()).unwrap_or(false);
     let mut create = Column::new().spacing(8).width(Length::Fill)
         .push(ui::h3(c, "Stash current changes"))
-        .push(ui::small(c, "Saves staged and unstaged changes on the current branch without committing. Leave the message empty to use Git's default WIP message."));
+        .push(ui::small(c, "Saves staged and unstaged changes on the current branch. Leave the message empty for Git's default message."));
     if let Some(status) = app.local.status.ready() {
         let mut info = Row::new().spacing(8).align_y(Alignment::Center);
         info = info
@@ -146,14 +134,7 @@ pub fn view(app: &App) -> El<'_> {
                 )
             } else {
                 let mut list = Column::new().spacing(8).width(Length::Fill);
-                list = list.push(
-                    Row::new()
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .push(ui::h3(c, format!("Stash entries ({})", stashes.len())))
-                        .push(ui::hfill())
-                        .push(ui::small(c, "Newest entries first · stash@{0} is the most recent")),
-                );
+                list = list.push(ui::h3(c, format!("Stash entries ({})", stashes.len())));
                 for s in stashes {
                     list = list.push(stash_row(c, s, selected_index == Some(s.index)));
                 }
@@ -170,16 +151,6 @@ pub fn view(app: &App) -> El<'_> {
         col = col.push(panel);
     }
 
-    // Help / conflict behavior card
-    col = col.push(ui::card_pad(
-        c,
-        Column::new()
-            .spacing(4)
-            .width(Length::Fill)
-            .push(ui::h3(c, "Apply, Pop and conflicts"))
-            .push(ui::small(c, "Apply restores the stashed changes and keeps the stash entry. Pop restores and removes the stash when it applies cleanly. If Git reports a conflict, the stash stays in the list and conflicted files are marked in Local changes so nothing is lost. Drop permanently removes a stash after confirmation.")),
-    ));
-
     ui::page(c, "Stashes", Some(&subtitle), actions, col.into())
 }
 
@@ -195,10 +166,11 @@ fn stash_row<'a>(c: &Colors, s: &StashEntry, selected: bool) -> El<'a> {
     top = top.push(ui::btn_sm(c, "Apply", Some(lmsg(LocalMsg::StashApply(s.index))), ButtonKind::Secondary));
     top = top.push(ui::btn_sm(c, "Pop", Some(lmsg(LocalMsg::StashPop(s.index))), ButtonKind::Primary));
     top = top.push(ui::btn_sm(c, "Drop", Some(lmsg(LocalMsg::StashDrop(s.index))), ButtonKind::Ghost));
-    let col = Column::new().spacing(6).width(Length::Fill)
+    let col = Column::new()
+        .spacing(4)
+        .width(Length::Fill)
         .push(top)
-        .push(text(s.message.clone()).size(13).color(c.text).wrapping(iced::widget::text::Wrapping::Word))
-        .push(ui::small(c, "Apply keeps the stash · Pop removes it on success · conflicts keep the stash"));
+        .push(text(s.message.clone()).size(13).color(c.text).wrapping(iced::widget::text::Wrapping::Word));
     container(col)
         .padding([8, 10])
         .width(Length::Fill)

@@ -16,15 +16,13 @@ const SEMI: Font = Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT 
 
 pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;
-    let actions = vec![common::btn_icon(
+    let actions = vec![common::tip(
         c,
-        "refresh",
-        Some("Refresh"),
-        Some(Message::Activity(ActivityMsg::Refresh)),
-        ButtonKind::Secondary,
+        common::icon_btn(c, "refresh", Some(Message::Activity(ActivityMsg::Refresh)), ButtonKind::Ghost),
+        "Refresh activity",
     )];
     let a = &app.activity;
-    let mut col = Column::new().spacing(16).width(Length::Fill);
+    let mut col = Column::new().spacing(12).width(Length::Fill);
 
     if !a.loaded {
         col = col.push(common::loading(c, "Loading your activity…"));

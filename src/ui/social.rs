@@ -145,8 +145,12 @@ fn repo_nav_message(r: &Repo) -> Option<Message> {
 fn gists(app: &App) -> El<'_> {
     let c = &app.colors;
     let actions = vec![
-        common::btn_icon(c, "refresh", Some("Refresh"), Some(Message::Social(SocialMsg::LoadGists)), ButtonKind::Secondary),
-        common::btn_icon(c, "plus", Some("New gist"), Some(Message::Social(SocialMsg::NewGist)), ButtonKind::Primary),
+        common::tip(
+            c,
+            common::icon_btn(c, "refresh", Some(Message::Social(SocialMsg::LoadGists)), ButtonKind::Ghost),
+            "Refresh gists",
+        ),
+        common::btn_icon_sm(c, "plus", "New gist", Some(Message::Social(SocialMsg::NewGist)), ButtonKind::Primary),
     ];
     let body = if app.social.gists.selected.is_some() { gist_detail(app) } else { gist_list(app) };
     common::page(c, "Gists", Some("Code snippets, notes and small files hosted on GitHub"), actions, body)
@@ -419,12 +423,10 @@ fn comments_panel(app: &App) -> El<'_> {
 
 fn orgs(app: &App) -> El<'_> {
     let c = &app.colors;
-    let actions = vec![common::btn_icon(
+    let actions = vec![common::tip(
         c,
-        "refresh",
-        Some("Refresh"),
-        Some(Message::Social(SocialMsg::LoadOrgs)),
-        ButtonKind::Secondary,
+        common::icon_btn(c, "refresh", Some(Message::Social(SocialMsg::LoadOrgs)), ButtonKind::Ghost),
+        "Refresh organizations",
     )];
     let os = &app.social.orgs;
     let list: El<'_> = common::state(c, &os.list, |orgs| {
@@ -635,15 +637,11 @@ fn team_card<'a>(c: &Colors, t: &Team) -> El<'a> {
 fn profile<'a>(app: &'a App, login: &str) -> El<'a> {
     let c = &app.colors;
     let p = &app.social.profile;
-    let actions = vec![
-        common::btn_icon(
-            c,
-            "refresh",
-            Some("Refresh"),
-            Some(Message::Social(SocialMsg::LoadProfile(login.to_string()))),
-            ButtonKind::Secondary,
-        ),
-    ];
+    let actions = vec![common::tip(
+        c,
+        common::icon_btn(c, "refresh", Some(Message::Social(SocialMsg::LoadProfile(login.to_string()))), ButtonKind::Ghost),
+        "Refresh profile",
+    )];
     let tab = p.tab;
     let signed_in = app.signed_in();
     let busy = p.follow_busy;

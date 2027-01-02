@@ -36,48 +36,23 @@ pub fn view(app: &App) -> El<'_> {
         SettingsSection::About => about_section(app),
     };
 
-    let mut nav = iced::widget::Column::new().spacing(3).width(Length::Fill).padding([14, 12]);
+    let mut nav = iced::widget::Column::new().spacing(2).width(Length::Fill).padding([8, 8]);
     for section in SettingsSection::ALL {
         nav = nav.push(nav_item(app, section));
     }
 
-    let badge = container(icons::icon("settings", 20.0, c.accent))
-        .width(40)
-        .height(40)
-        .center_x(40)
-        .center_y(40)
-        .style(move |_t| iced::widget::container::Style {
-            background: Some(iced::Background::Color(cc.accent_soft)),
-            border: iced::Border { radius: 20.0.into(), ..iced::Border::default() },
-            ..iced::widget::container::Style::default()
-        });
-    let titles = iced::widget::Column::new()
-        .spacing(4)
+    let header = iced::widget::Column::new()
+        .spacing(2)
         .width(Length::Fill)
         .push(h1(c, "Settings"))
-        .push(text("Tune Patchwork to the way you work".to_string()).size(13).color(c.text_secondary));
-    let header = iced::widget::Row::new()
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .push(badge)
-        .push(titles)
-        .push(
-            container(small(c, format!("Patchwork v{}", env!("CARGO_PKG_VERSION"))))
-                .padding([5, 12])
-                .style(move |_t| iced::widget::container::Style {
-                    background: Some(iced::Background::Color(cc.input_bg)),
-                    border: iced::Border { color: cc.border, width: 1.0, radius: 8.0.into() },
-                    ..iced::widget::container::Style::default()
-                }),
-        );
+        .push(text("Tune Patchwork to the way you work".to_string()).size(12.5).color(c.text_secondary));
 
     let left = container(common::scroll(c, nav))
-        .width(Length::Fixed(238.0))
+        .width(Length::Fixed(220.0))
         .height(Length::Fill);
     let divider = iced::widget::vertical_rule(1).style(move |_t| style::rule_style(&cc));
     let body = container(iced::widget::Column::new().width(Length::Fill).push(content))
-        .padding(24)
+        .padding(iced::Padding { top: 8.0, right: 24.0, bottom: 24.0, left: 24.0 })
         .width(Length::Fill);
     let right = container(common::scroll(c, body))
         .width(Length::Fill)
@@ -87,8 +62,7 @@ pub fn view(app: &App) -> El<'_> {
         .spacing(0)
         .width(Length::Fill)
         .height(Length::Fill)
-        .push(container(header).padding(iced::Padding { top: 20.0, right: 24.0, bottom: 16.0, left: 24.0 }).width(Length::Fill))
-        .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
+        .push(container(header).padding(iced::Padding { top: 18.0, right: 24.0, bottom: 10.0, left: 24.0 }).width(Length::Fill))
         .push(
             iced::widget::Row::new()
                 .width(Length::Fill)
@@ -110,22 +84,22 @@ fn nav_item<'a>(app: &'a App, section: SettingsSection) -> El<'a> {
     let active = app.settings_ui.section == section;
     button(
         iced::widget::Row::new()
-            .spacing(12)
+            .spacing(10)
             .align_y(Alignment::Center)
             .push(icons::icon(
                 section.icon(),
-                18.0,
+                17.0,
                 if active { c.accent } else { c.text_secondary },
             ))
             .push(
                 text(section.label())
-                    .size(13.5)
+                    .size(13.0)
                     .color(if active { c.accent } else { c.text_secondary })
                     .font(SEMI),
             ),
     )
     .width(Length::Fill)
-    .padding([10, 12])
+    .padding([7, 10])
     .style(move |_t, s| style::nav_item(&cc, active)(_t, s))
     .on_press(Message::SettingsUi(SettingsMsg::SetSection(section)))
     .into()
@@ -323,14 +297,11 @@ fn appearance<'a>(app: &'a App) -> El<'a> {
                 .push(swatch(preview.surface, 14.0))
                 .push(swatch(preview.elevated, 14.0))
                 .push(swatch(preview.accent, 14.0));
-            let mut label_row = iced::widget::Row::new()
+            let label_row = iced::widget::Row::new()
                 .spacing(6)
                 .align_y(Alignment::Center)
                 .push(text(t.label()).size(13.0).color(c.text).font(SEMI))
                 .push(hfill());
-            if active {
-                label_row = label_row.push(badge(c, "Active", BadgeKind::Accent));
-            }
             let content: El<'a> = iced::widget::Column::new()
                 .spacing(8)
                 .width(Length::Fill)
@@ -358,16 +329,13 @@ fn appearance<'a>(app: &'a App) -> El<'a> {
     for &a in &AccentChoice::ALL {
         let preview = Colors::build(&Settings { accent: a, ..s.clone() }, app.system_dark);
         let active = s.accent == a;
-        let mut content_row = iced::widget::Row::new()
+        let content_row = iced::widget::Row::new()
             .spacing(8)
             .align_y(Alignment::Center)
             .width(Length::Fill)
             .push(swatch(preview.accent, 16.0))
             .push(text(a.label()).size(13.0).color(c.text).font(SEMI))
             .push(hfill());
-        if active {
-            content_row = content_row.push(badge(c, "On", BadgeKind::Accent));
-        }
         let content: El<'a> = content_row.into();
         accents = accents.push(
             container(select_card(c, active, 44.0, content, smsg(SettingsMsg::SetAccent(a))))
@@ -385,7 +353,7 @@ fn appearance<'a>(app: &'a App) -> El<'a> {
 }
 
 fn card_column<'a>(panels: Vec<El<'a>>) -> El<'a> {
-    let mut col = iced::widget::Column::new().spacing(16).width(Length::Fill);
+    let mut col = iced::widget::Column::new().spacing(14).width(Length::Fill);
     for p in panels {
         col = col.push(p);
     }

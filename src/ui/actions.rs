@@ -103,7 +103,13 @@ pub fn view(app: &App) -> El<'_> {
 
     let mut actions: Vec<El<'_>> = Vec::new();
     if a.repo.is_some() {
-        actions.push(btn_icon(&c, "refresh", Some("Refresh"), Some(Message::Actions(ActionsMsg::Refresh)), ButtonKind::Secondary));
+        actions.push(icon_btn_tip(
+            &c,
+            "refresh",
+            "Refresh workflows and runs",
+            Some(Message::Actions(ActionsMsg::Refresh)),
+            ButtonKind::Ghost,
+        ));
     }
 
     let content: El<'_> = match &a.repo {

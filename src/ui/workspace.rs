@@ -22,33 +22,30 @@ pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;
     let has_active = app.workspace.active.is_some();
     let actions = vec![
-        btn_icon(c, "refresh", Some("Refresh statuses"), Some(wmsg(WorkspaceMsg::RefreshStatuses)), ButtonKind::Secondary),
-        btn_icon(
+        tip(
+            c,
+            icon_btn(c, "refresh", Some(wmsg(WorkspaceMsg::RefreshStatuses)), ButtonKind::Ghost),
+            "Refresh statuses",
+        ),
+        btn_icon_sm(
             c,
             "folder-open",
-            Some("Add repository"),
+            "Add repository",
             if has_active { Some(wmsg(WorkspaceMsg::AddRepo)) } else { None },
             ButtonKind::Secondary,
         ),
-        btn_icon(c, "plus", Some("New workspace"), Some(wmsg(WorkspaceMsg::New)), ButtonKind::Primary),
+        btn_icon_sm(c, "plus", "New workspace", Some(wmsg(WorkspaceMsg::New)), ButtonKind::Primary),
     ];
 
     let mut body = Column::new().spacing(14).width(Length::Fill);
 
     if app.workspace.list.is_empty() {
-        body = body
-            .push(empty(
-                c,
-                "layers",
-                "No workspaces yet",
-                "A workspace groups several repositories into one project. It keeps its own terminal shell and external editor, shows the status of every repository at a glance, and can be restored when Patchwork starts.",
-            ))
-            .push(
-                Column::new()
-                    .width(Length::Fill)
-                    .align_x(Alignment::Center)
-                    .push(btn_icon(c, "plus", Some("Create your first workspace"), Some(wmsg(WorkspaceMsg::New)), ButtonKind::Primary)),
-            );
+        body = body.push(empty(
+            c,
+            "layers",
+            "No workspaces yet",
+            "A workspace groups repositories into one project with its own terminal shell and external editor.",
+        ));
         return page(c, "Workspaces", Some("Group repositories into projects and switch between them"), actions, body.into());
     }
 

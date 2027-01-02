@@ -18,7 +18,6 @@ const SEMIBOLD: Font = Font { weight: Weight::Semibold, ..Font::DEFAULT };
 
 pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;
-    let cc = *c;
     let active = app.editor.active_file();
 
     let subtitle: String = match active {
@@ -38,44 +37,44 @@ pub fn view(app: &App) -> El<'_> {
         .align_y(Alignment::Center)
         .width(Length::Fill)
         .push(common::h1(c, "Editor"))
-        .push(text(subtitle).size(13).color(c.text_secondary).width(Length::Fill))
+        .push(text(subtitle).size(12.5).color(c.text_secondary).width(Length::Fill))
         .push(common::small(c, format!("{} open", app.editor.files.len())));
-    let mut actions = Row::new().spacing(8).align_y(Alignment::Center);
-    actions = actions.push(common::btn_icon(c, "plus", Some("Open file"), Some(Message::Editor(EditorMsg::OpenDialog)), ButtonKind::Primary));
-    actions = actions.push(common::btn_icon(
+    let mut actions = Row::new().spacing(6).align_y(Alignment::Center);
+    actions = actions.push(common::btn_icon_sm(c, "plus", "Open file", Some(Message::Editor(EditorMsg::OpenDialog)), ButtonKind::Primary));
+    actions = actions.push(common::btn_icon_sm(
         c,
         "save",
-        Some("Save"),
+        "Save",
         if can_save { Some(Message::Editor(EditorMsg::SaveActive)) } else { None },
         ButtonKind::Secondary,
     ));
-    actions = actions.push(common::btn_icon(
+    actions = actions.push(common::btn_icon_sm(
         c,
         "search",
-        Some("Find"),
+        "Find",
         Some(Message::Editor(EditorMsg::ToggleFind)),
         if app.editor.find_open { ButtonKind::Subtle } else { ButtonKind::Ghost },
     ));
-    actions = actions.push(common::btn_icon(
+    actions = actions.push(common::btn_icon_sm(
         c,
         "refresh",
-        Some("Reload"),
+        "Reload",
         active.map(|_| Message::Editor(EditorMsg::ReloadActive)),
         ButtonKind::Ghost,
     ));
     if app.local.current.is_some() {
-        actions = actions.push(common::btn_icon(
+        actions = actions.push(common::btn_icon_sm(
             c,
             "external",
-            Some("External editor"),
+            "External editor",
             Some(Message::Local(LocalMsg::OpenInEditor)),
             ButtonKind::Ghost,
         ));
     }
-    let head = Column::new().spacing(10).width(Length::Fill).push(title_row).push(actions);
+    let head = Column::new().spacing(8).width(Length::Fill).push(title_row).push(actions);
 
     let body = Row::new()
-        .spacing(16)
+        .spacing(14)
         .width(Length::Fill)
         .height(Length::Fill)
         .push(sidebar(app))
@@ -83,9 +82,8 @@ pub fn view(app: &App) -> El<'_> {
 
     Column::new()
         .spacing(0)
-        .push(container(head).padding(iced::Padding { top: 20.0, right: 24.0, bottom: 14.0, left: 24.0 }).width(Length::Fill))
-        .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
-        .push(container(body).padding(20).width(Length::Fill).height(Length::Fill))
+        .push(container(head).padding(iced::Padding { top: 16.0, right: 24.0, bottom: 8.0, left: 24.0 }).width(Length::Fill))
+        .push(container(body).padding(iced::Padding { top: 8.0, right: 20.0, bottom: 20.0, left: 20.0 }).width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

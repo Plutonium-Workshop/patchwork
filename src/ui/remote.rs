@@ -97,12 +97,11 @@ pub fn view(app: &App) -> El<'_> {
             .spacing(0)
             .width(Length::Fill)
             .height(Length::Fill)
-            .push(container(tab_bar(app)).padding(iced::Padding { top: 10.0, right: 24.0, bottom: 8.0, left: 24.0 }).width(Length::Fill))
-            .push(gap(0.0, 10.0))
+            .push(container(tab_bar(app)).padding(iced::Padding { top: 2.0, right: 24.0, bottom: 6.0, left: 24.0 }).width(Length::Fill))
             .push(scroll(
                 c,
                 container(tab_content(app))
-                    .padding(iced::Padding { top: 0.0, right: 24.0, bottom: 24.0, left: 24.0 })
+                    .padding(iced::Padding { top: 8.0, right: 24.0, bottom: 24.0, left: 24.0 })
                     .width(Length::Fill),
             ))
             .into(),
@@ -124,11 +123,10 @@ fn header(app: &App) -> El<'_> {
     let signed_in = app.signed_in();
     let has_repo = repo.is_some();
 
-    // Title row with actions.
+    // Title row.
     let mut title = Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
-        .push(icons::icon("repo", 19.0, c.accent))
         .push(h1(c, format!("{}/{}", r.owner, r.name)));
     if let Some(repo) = repo {
         title = title.push(badge(
@@ -158,10 +156,10 @@ fn header(app: &App) -> El<'_> {
     // Repository actions sit in their own row below the title, so long repository names,
     // badges and pill buttons do not fight for the same line.
     let mut actions = Row::new().spacing(6).align_y(Alignment::Center);
-    actions = actions.push(btn_icon(
+    actions = actions.push(btn_icon_sm(
         c,
         "star",
-        Some(&star_label),
+        &star_label,
         (signed_in && has_repo).then_some(Message::Remote(RemoteMsg::ToggleStar)),
         if starred { ButtonKind::Primary } else { ButtonKind::Secondary },
     ));
@@ -174,29 +172,32 @@ fn header(app: &App) -> El<'_> {
     let watch_msg = r
         .watching
         .map(|(subscribed, _)| Message::Remote(RemoteMsg::SetWatch { subscribed: !subscribed, ignored: false }));
-    actions = actions.push(btn_icon(c, "eye", Some(watch_label), if signed_in { watch_msg } else { None }, ButtonKind::Secondary));
-    actions = actions.push(btn_icon(
+    actions = actions.push(btn_icon_sm(c, "eye", watch_label, if signed_in { watch_msg } else { None }, ButtonKind::Secondary));
+    actions = actions.push(btn_icon_sm(
         c,
         "fork",
-        Some("Fork"),
+        "Fork",
         (signed_in && has_repo).then_some(Message::Remote(RemoteMsg::Fork)),
         ButtonKind::Secondary,
     ));
-    actions = actions.push(btn_icon(
+    actions = actions.push(btn_icon_sm(
         c,
         "download",
-        Some(if r.clone_busy { "Cloning…" } else { "Clone" }),
+        if r.clone_busy { "Cloning…" } else { "Clone" },
         (signed_in && has_repo && !r.clone_busy).then_some(Message::Remote(RemoteMsg::Clone)),
         ButtonKind::Primary,
     ));
-    actions = actions.push(btn_icon(
+    actions = actions.push(tip(
         c,
-        "external",
-        Some("Browser"),
-        has_repo.then_some(Message::Remote(RemoteMsg::OpenInBrowser)),
-        ButtonKind::Ghost,
+        icon_btn(
+            c,
+            "external",
+            has_repo.then_some(Message::Remote(RemoteMsg::OpenInBrowser)),
+            ButtonKind::Ghost,
+        ),
+        "Open on GitHub",
     ));
-    actions = actions.push(icon_btn(c, "refresh", Some(Message::Remote(RemoteMsg::Refresh)), ButtonKind::Ghost));
+    actions = actions.push(tip(c, icon_btn(c, "refresh", Some(Message::Remote(RemoteMsg::Refresh)), ButtonKind::Ghost), "Refresh repository"));
 
     let mut info = Column::new().spacing(6).width(Length::Fill);
     if let Some(repo) = repo {
@@ -234,14 +235,12 @@ fn header(app: &App) -> El<'_> {
         info = info.push(error_box(c, err, None));
     }
 
-    let cc = *c;
     Column::new()
-        .spacing(10)
+        .spacing(0)
         .width(Length::Fill)
-        .push(container(title).padding(iced::Padding { top: 22.0, right: 24.0, bottom: 0.0, left: 24.0 }).width(Length::Fill))
-        .push(container(actions).padding(iced::Padding { top: 10.0, right: 24.0, bottom: 0.0, left: 24.0 }).width(Length::Fill))
-        .push(container(info).padding(iced::Padding { top: 10.0, right: 24.0, bottom: 14.0, left: 24.0 }).width(Length::Fill))
-        .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
+        .push(container(title).padding(iced::Padding { top: 16.0, right: 24.0, bottom: 0.0, left: 24.0 }).width(Length::Fill))
+        .push(container(actions).padding(iced::Padding { top: 8.0, right: 24.0, bottom: 0.0, left: 24.0 }).width(Length::Fill))
+        .push(container(info).padding(iced::Padding { top: 8.0, right: 24.0, bottom: 10.0, left: 24.0 }).width(Length::Fill))
         .into()
 }
 
@@ -1391,9 +1390,11 @@ fn full_page<'a>(c: &Colors, head: El<'a>, body: El<'a>) -> El<'a> {
             .spacing(0)
             .width(Length::Fill)
             .height(Length::Fill)
-            .push(container(head).padding(iced::Padding { top: 22.0, right: 24.0, bottom: 16.0, left: 24.0 }).width(Length::Fill))
-            .push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)))
-            .push(scroll(c, container(body).padding(24).width(Length::Fill))),
+            .push(container(head).padding(iced::Padding { top: 18.0, right: 24.0, bottom: 10.0, left: 24.0 }).width(Length::Fill))
+            .push(scroll(
+                c,
+                container(body).padding(iced::Padding { top: 8.0, right: 24.0, bottom: 24.0, left: 24.0 }).width(Length::Fill),
+            )),
     )
     .width(Length::Fill)
     .height(Length::Fill)

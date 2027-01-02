@@ -286,12 +286,12 @@ pub fn view(app: &App) -> El<'_> {
         _ => "Manage Cloudflare accounts, DNS, Workers, Pages, Tunnels and analytics".into(),
     };
 
-    let actions = vec![btn_icon(
+    let actions = vec![icon_btn_tip(
         c,
         "refresh",
-        Some("Refresh"),
+        "Refresh Cloudflare",
         Some(cmsg(CloudflareMsg::Refresh)),
-        ButtonKind::Secondary,
+        ButtonKind::Ghost,
     )];
 
     let mut body = Column::new().spacing(14).width(Length::Fill);
@@ -435,13 +435,13 @@ fn tab_strip<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
     let current = app.cloudflare.tab;
     let tabs = CloudflareTab::ALL;
-    let mut col = Column::new().spacing(4).width(Length::Fill);
-    let mut row = Row::new().spacing(4).align_y(Alignment::Center);
+    let mut col = Column::new().spacing(2).width(Length::Fill);
+    let mut row = Row::new().spacing(2).align_y(Alignment::Center);
     let mut count = 0usize;
     for tab in tabs {
         if count == 4 {
             col = col.push(row);
-            row = Row::new().spacing(4).align_y(Alignment::Center);
+            row = Row::new().spacing(2).align_y(Alignment::Center);
             count = 0;
         }
         let active = tab == current;
@@ -451,15 +451,15 @@ fn tab_strip<'a>(app: &'a App) -> El<'a> {
                 Row::new()
                     .spacing(6)
                     .align_y(Alignment::Center)
-                    .push(icons::icon(tab.icon(), 15.0, if active { c.accent } else { c.text_secondary }))
+                    .push(icons::icon(tab.icon(), 14.0, if active { c.accent } else { c.text_secondary }))
                     .push(
                         text(tab.label())
-                            .size(13.0)
+                            .size(12.5)
                             .color(if active { c.accent } else { c.text_secondary })
                             .font(SEMI),
                     ),
             )
-            .padding([9, 14])
+            .padding([6, 11])
             .style(move |t, s| style::tab_style(&cc, active)(t, s))
             .on_press(cmsg(CloudflareMsg::SetTab(tab))),
         );

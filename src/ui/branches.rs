@@ -62,29 +62,15 @@ pub fn view(app: &App) -> El<'_> {
             .into();
         return ui::page(c, "Branches", Some("Local branch manager"), vec![], content);
     }
-    let repo = app.local.current.as_ref().map(|r| (r.name.clone(), r.path.clone())).unwrap_or_default();
+    let repo = app.local.current.as_ref().map(|r| r.name.clone()).unwrap_or_default();
     let actions = vec![
-        ui::btn_icon(c, "refresh", Some("Refresh"), Some(lmsg(LocalMsg::Refresh)), ButtonKind::Secondary),
-        ui::btn_icon(c, "download", Some("Fetch"), Some(lmsg(LocalMsg::Fetch)), ButtonKind::Secondary),
-        ui::btn_icon(c, "merge", Some("History"), Some(Message::Nav(Route::History)), ButtonKind::Ghost),
-        ui::btn_icon(c, "layers", Some("Compare"), Some(Message::Nav(Route::Compare)), ButtonKind::Ghost),
-        ui::btn_icon(c, "plus", Some("New branch"), Some(lmsg(LocalMsg::NewBranchDialog)), ButtonKind::Primary),
+        ui::tip(c, ui::icon_btn(c, "refresh", Some(lmsg(LocalMsg::Refresh)), ButtonKind::Ghost), "Refresh branches"),
+        ui::btn_icon_sm(c, "download", "Fetch", Some(lmsg(LocalMsg::Fetch)), ButtonKind::Secondary),
+        ui::btn_icon_sm(c, "plus", "New branch", Some(lmsg(LocalMsg::NewBranchDialog)), ButtonKind::Primary),
     ];
-    let subtitle = format!("{} · local and remote branches, tracking and comparison", repo.0);
+    let subtitle = repo;
 
     let mut col = Column::new().spacing(12).width(Length::Fill);
-
-    // Repository line
-    col = col.push(
-        Row::new()
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(ui::icons::icon("folder", 14.0, c.accent))
-            .push(text(repo.0.clone()).size(13).color(c.text).font(SEMI))
-            .push(ui::mono(c, repo.1.display().to_string(), 11.5))
-            .push(ui::hfill())
-            .push(ui::btn_sm(c, "Local changes", Some(Message::Nav(Route::Local)), ButtonKind::Ghost)),
-    );
 
     if let Some(res) = &app.local.op_result {
         let (kind, title, body) = match res {
@@ -175,15 +161,15 @@ fn branches_body<'a>(app: &'a App, branches: &[BranchInfo]) -> El<'a> {
     }
     current_card = current_card.push(head);
 
-    let mut current_actions = Row::new().spacing(8).align_y(Alignment::Center);
+    let mut current_actions = Row::new().spacing(6).align_y(Alignment::Center);
     if has_current {
         let push_msg = if upstream.is_some() { Some(lmsg(LocalMsg::Push)) } else { Some(lmsg(LocalMsg::PublishBranch)) };
         current_actions = current_actions
             .push(ui::btn_sm(c, "Pull", Some(lmsg(LocalMsg::Pull)), ButtonKind::Secondary))
-            .push(ui::btn_sm(c, if upstream.is_some() { "Push" } else { "Publish branch" }, push_msg, ButtonKind::Primary))
-            .push(ui::btn_sm(c, "Set upstream…", Some(lmsg(LocalMsg::TrackDialog(current.clone()))), ButtonKind::Ghost))
-            .push(ui::btn_sm(c, "Compare…", Some(Message::Nav(Route::Compare)), ButtonKind::Ghost))
-            .push(ui::btn_sm(c, "Commit history", Some(Message::Nav(Route::History)), ButtonKind::Ghost));
+            .push(ui::btn_sm(c, if upstream.is_some() { "Push" } else { "Publish branch" }, push_msg, ButtonKind::Primary));
+        if upstream.is_none() {
+            current_actions = current_actions.push(ui::btn_sm(c, "Set upstream…", Some(lmsg(LocalMsg::TrackDialog(current.clone()))), ButtonKind::Ghost));
+        }
     } else {
         current_actions = current_actions.push(ui::small(c, "Switch to a local branch to pull, push or track an upstream."));
     }
@@ -193,14 +179,7 @@ fn branches_body<'a>(app: &'a App, branches: &[BranchInfo]) -> El<'a> {
     // Visual branch relationship view
     if !locals.is_empty() {
         let mut rel = Column::new().spacing(8).width(Length::Fill);
-        rel = rel.push(
-            Row::new()
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .push(ui::h3(c, "Branch relationships"))
-                .push(ui::hfill())
-                .push(ui::small(c, "Local branch → tracked upstream branch · ahead/behind counts")),
-        );
+        rel = rel.push(ui::h3(c, "Branch relationships"));
         let mut shown = 0usize;
         for b in &locals {
             if !filter.is_empty()
@@ -292,8 +271,7 @@ fn branches_body<'a>(app: &'a App, branches: &[BranchInfo]) -> El<'a> {
             .align_y(Alignment::Center)
             .push(ui::h3(c, format!("Local branches ({})", locals.len())))
             .push(ui::hfill())
-            .push(container(ui::input(c, "Filter branches by name or upstream…", &app.local.branch_filter, |v| lmsg(LocalMsg::BranchFilter(v)))).width(Length::Fixed(280.0)))
-            .push(ui::btn_sm(c, "New branch", Some(lmsg(LocalMsg::NewBranchDialog)), ButtonKind::Primary)),
+            .push(container(ui::input(c, "Filter branches…", &app.local.branch_filter, |v| lmsg(LocalMsg::BranchFilter(v)))).width(Length::Fixed(250.0))),
     );
     let mut any_local = false;
     for b in &locals {
@@ -310,14 +288,7 @@ fn branches_body<'a>(app: &'a App, branches: &[BranchInfo]) -> El<'a> {
 
     // Remote-tracking branches
     let mut remote_section = Column::new().spacing(8).width(Length::Fill);
-    remote_section = remote_section.push(
-        Row::new()
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(ui::h3(c, format!("Remote-tracking branches ({})", remotes.len())))
-            .push(ui::hfill())
-            .push(ui::small(c, "Checkout creates a local tracking branch; Delete reference only removes the local remote-tracking ref.")),
-    );
+    remote_section = remote_section.push(ui::h3(c, format!("Remote-tracking branches ({})", remotes.len())));
     let mut any_remote = false;
     for b in &remotes {
         if !filter.is_empty() && !b.name.to_lowercase().contains(&filter) && !b.sha.to_lowercase().starts_with(&filter) {
@@ -330,16 +301,6 @@ fn branches_body<'a>(app: &'a App, branches: &[BranchInfo]) -> El<'a> {
         remote_section = remote_section.push(ui::small(c, if filter.is_empty() { "No remote-tracking branches. Add a remote or publish a branch, then Fetch." } else { "No remote-tracking branches match the filter." }));
     }
     col = col.push(ui::card_pad(c, remote_section));
-
-    // Safeguards note
-    col = col.push(ui::card_pad(
-        c,
-        Column::new()
-            .spacing(4)
-            .width(Length::Fill)
-            .push(ui::h3(c, "Branch safeguards"))
-            .push(ui::small(c, "Git refuses to delete an unmerged local branch with a normal delete. Force delete asks for confirmation and can discard unmerged commits. The current branch cannot be deleted; switch away first. Renames and deletions never touch the remote server.")),
-    ));
 
     col.into()
 }

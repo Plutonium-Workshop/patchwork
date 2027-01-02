@@ -68,12 +68,10 @@ fn card_style(c: &Colors, selected: bool) -> impl Fn(&iced::Theme) -> container:
 
 pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;
-    let actions = vec![btn_icon(
+    let actions = vec![tip(
         c,
-        "refresh",
-        Some("Refresh"),
-        Some(tmsg(TemplatesMsg::Refresh)),
-        ButtonKind::Secondary,
+        icon_btn(c, "refresh", Some(tmsg(TemplatesMsg::Refresh)), ButtonKind::Ghost),
+        "Refresh templates",
     )];
     let tabs_row = tabs(
         c,
@@ -87,7 +85,7 @@ pub fn view(app: &App) -> El<'_> {
         TemplateTab::Local => local_tab(app),
     };
     let content: El<'_> = Column::new()
-        .spacing(14)
+        .spacing(12)
         .width(Length::Fill)
         .push(tabs_row)
         .push(body)
@@ -95,7 +93,7 @@ pub fn view(app: &App) -> El<'_> {
     page(
         c,
         "Templates",
-        Some("Start a local project from a template or generate a GitHub repository from a template"),
+        Some("Start a project from a local or GitHub template"),
         actions,
         content,
     )

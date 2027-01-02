@@ -60,11 +60,17 @@ pub fn view(app: &App) -> El<'_> {
     let any_unread = n.list.ready().map(|list| list.iter().any(|t| t.unread)).unwrap_or(false);
 
     let actions: Vec<El<'_>> = vec![
-        btn_icon(&c, "refresh", Some("Refresh"), Some(Message::Notifications(NotificationsMsg::Refresh)), ButtonKind::Secondary),
-        btn_icon(
+        icon_btn_tip(
+            &c,
+            "refresh",
+            "Refresh notifications",
+            Some(Message::Notifications(NotificationsMsg::Refresh)),
+            ButtonKind::Ghost,
+        ),
+        btn_icon_sm(
             &c,
             "check",
-            Some("Mark all read"),
+            "Mark all read",
             if signed_in && any_unread { Some(Message::Notifications(NotificationsMsg::MarkAllRead)) } else { None },
             ButtonKind::Primary,
         ),
@@ -78,24 +84,14 @@ pub fn view(app: &App) -> El<'_> {
 
     let mut col = Column::new().spacing(12).width(Length::Fill);
 
-    // Filter tabs + unread counter.
-    let tabs_row = Row::new()
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .push(tabs(
-            &c,
-            NotifFilter::ALL
-                .iter()
-                .map(|f| (f.label().to_string(), n.filter == *f, Message::Notifications(NotificationsMsg::SetFilter(*f))))
-                .collect(),
-        ))
-        .push(
-            Row::new()
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .push(icons::icon("bell", 14.0, if app.unread_notifications > 0 { c.accent } else { c.text_muted }))
-                .push(small(&c, format!("{} unread", app.unread_notifications))),
-        );
+    // Filter tabs. The unread count is already in the subtitle.
+    let tabs_row = tabs(
+        &c,
+        NotifFilter::ALL
+            .iter()
+            .map(|f| (f.label().to_string(), n.filter == *f, Message::Notifications(NotificationsMsg::SetFilter(*f))))
+            .collect(),
+    );
     col = col.push(tabs_row);
 
     let body: El<'_> = if !signed_in {

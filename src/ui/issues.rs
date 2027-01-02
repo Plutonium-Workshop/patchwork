@@ -57,7 +57,13 @@ pub fn view(app: &App) -> El<'_> {
     let c = &app.colors;
     let st = &app.issues;
 
-    let refresh = btn_icon(c, "refresh", Some("Refresh"), Some(Message::Issues(IssuesMsg::Refresh)), ButtonKind::Secondary);
+    let refresh = icon_btn_tip(
+        c,
+        "refresh",
+        "Refresh issues",
+        Some(Message::Issues(IssuesMsg::Refresh)),
+        ButtonKind::Ghost,
+    );
 
     let mut filters = Row::new().spacing(6).align_y(Alignment::Center);
     for f in ListFilter::ALL {
