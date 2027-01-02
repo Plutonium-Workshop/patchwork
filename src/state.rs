@@ -2219,6 +2219,7 @@ pub enum LocalMsg {
     SyncDone { label: String, result: Result<crate::git::SyncOutcome, String> },
     OpenInExplorer,
     OpenInEditor,
+    OpenInVscode(String),
     OpenInTerminal,
     OpenHistory,
     OpenCompare,

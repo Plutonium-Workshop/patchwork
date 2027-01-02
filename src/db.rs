@@ -81,6 +81,39 @@ pub struct LocalRepoRow {
     pub pinned: bool,
 }
 
+/// Picks the repository the user worked on last for the Home screen: the open repository
+/// while its folder exists, otherwise the most recently opened repository whose folder still
+/// exists. Folders that were only detected (never opened) do not count as a place to continue.
+pub fn pick_resume_repo(
+    current: Option<&str>,
+    rows: &[LocalRepoRow],
+    exists: impl Fn(&str) -> bool,
+) -> Option<LocalRepoRow> {
+    if let Some(cur) = current {
+        let cur = cur.trim();
+        if !cur.is_empty() && exists(cur) {
+            if let Some(row) = rows.iter().find(|r| r.path == cur) {
+                return Some(row.clone());
+            }
+            let name = std::path::Path::new(cur)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "repository".to_string());
+            return Some(LocalRepoRow {
+                path: cur.to_string(),
+                name,
+                last_opened: 0,
+                pinned: false,
+            });
+        }
+    }
+    rows.iter()
+        .filter(|r| r.last_opened > 0 && exists(&r.path))
+        .max_by_key(|r| r.last_opened)
+        .cloned()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlertRow {
     pub id: i64,
@@ -940,6 +973,37 @@ mod tests {
         .unwrap();
         assert_eq!(db.recent_list(10)[0].full_name, "a/one");
         assert_eq!(db.recent_list(10).len(), 3);
+    }
+
+    #[test]
+    fn pick_resume_repo_prefers_open_repo_then_latest_existing() {
+        use super::{pick_resume_repo, LocalRepoRow};
+        let row = |path: &str, name: &str, last_opened: i64, pinned: bool| LocalRepoRow {
+            path: path.into(),
+            name: name.into(),
+            last_opened,
+            pinned,
+        };
+        let rows = vec![
+            row("C:/dev/pinned", "pinned", 10, true),
+            row("C:/dev/latest", "latest", 50, false),
+            row("C:/dev/older", "older", 30, false),
+            row("C:/dev/gone", "gone", 90, false),
+            row("C:/dev/detected", "detected", 0, false),
+        ];
+        let exists = |p: &str| p != "C:/dev/gone";
+        // The open repository wins even if another was opened later.
+        assert_eq!(pick_resume_repo(Some("C:/dev/older"), &rows, exists).unwrap().path, "C:/dev/older");
+        // Without an open repository, the newest opened folder that still exists wins.
+        assert_eq!(pick_resume_repo(None, &rows, exists).unwrap().path, "C:/dev/latest");
+        // A deleted open folder falls back to the newest existing folder; pinned order does not matter.
+        assert_eq!(pick_resume_repo(Some("C:/dev/gone"), &rows, exists).unwrap().path, "C:/dev/latest");
+        // Never-opened detected folders do not count as a place to continue.
+        assert!(pick_resume_repo(None, &[row("C:/dev/detected", "detected", 0, false)], exists).is_none());
+        // An open folder missing from the list still counts while it exists.
+        let open = pick_resume_repo(Some("D:/work/new"), &rows, |p| p == "D:/work/new").unwrap();
+        assert_eq!((open.path.as_str(), open.name.as_str()), ("D:/work/new", "new"));
+        assert!(pick_resume_repo(None, &[], exists).is_none());
     }
 
     #[test]

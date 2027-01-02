@@ -63,13 +63,41 @@ fn main(app: &App) -> El<'_> {
     } else {
         faded_screen(app, content)
     };
-    Column::new()
+    let mut column = Column::new()
         .width(Length::Fill)
         .height(Length::Fill)
-        .push(titlebar(app))
-        .push(body)
-        .push(statusbar(app))
-        .into()
+        .push(titlebar(app));
+    if let Some(progress) = &app.chain_push {
+        column = column.push(chain_push_bar(app, progress));
+    }
+    column.push(body).push(statusbar(app)).into()
+}
+
+/// Slim progress strip shown under the header while chain pushing uploads a giant commit.
+fn chain_push_bar<'a>(app: &'a App, progress: &'a crate::git::ChainPushProgress) -> El<'a> {
+    let c = &app.colors;
+    let cc = *c;
+    let pct = progress.percent();
+    let bar = iced::widget::progress_bar(0.0..=1.0, progress.fraction())
+        .height(Length::Fixed(8.0))
+        .style(move |_t| style::progress_style(&cc));
+    container(
+        Row::new()
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .push(icons::icon("upload", 14.0, c.accent))
+            .push(text(progress.label()).size(12.0).color(c.text).font(common_bold()))
+            .push(container(bar).width(Length::Fill))
+            .push(text(format!("{pct}%")).size(12.0).color(c.text_secondary).font(common_bold())),
+    )
+    .width(Length::Fill)
+    .padding([7, 14])
+    .style(move |_t| container::Style {
+        background: Some(iced::Background::Color(cc.surface)),
+        border: iced::Border { color: cc.border, width: 1.0, radius: 0.0.into() },
+        ..container::Style::default()
+    })
+    .into()
 }
 
 /// Puts a short background-coloured veil over newly opened screen content so it fades in.

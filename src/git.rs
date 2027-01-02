@@ -8,6 +8,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, LazyLock};
+use tokio::sync::broadcast;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitError(pub String);
@@ -634,8 +636,13 @@ impl Git {
     }
 
     pub fn publish_branch(&self, name: &str) -> Result<String, GitError> {
+        self.publish_branch_with_progress(name, None)
+    }
+
+    /// Publishes `name` like [`Git::publish_branch`] and reports live chain push progress.
+    pub fn publish_branch_with_progress(&self, name: &str, progress_listener: Option<&ChainPushListener>) -> Result<String, GitError> {
         let name = validate_ref_arg("branch", name)?;
-        match self.push_branch(name, true, false) {
+        match self.push_branch_with_progress(name, true, false, progress_listener) {
             SyncOutcome::Success { output } => {
                 if output.contains("Chain push") {
                     Ok(output)
@@ -667,12 +674,23 @@ impl Git {
 
     /// Pushes `branch` to `origin`. Optionally sets its upstream and uses a lease-protected force push.
     pub fn push_branch(&self, branch: &str, set_upstream: bool, force_with_lease: bool) -> SyncOutcome {
+        self.push_branch_with_progress(branch, set_upstream, force_with_lease, None)
+    }
+
+    /// Pushes `branch` like [`Git::push_branch`] and reports live chain push progress.
+    pub fn push_branch_with_progress(
+        &self,
+        branch: &str,
+        set_upstream: bool,
+        force_with_lease: bool,
+        progress_listener: Option<&ChainPushListener>,
+    ) -> SyncOutcome {
         let branch = match validate_ref_arg("branch", branch) {
             Ok(b) => b,
             Err(e) => return SyncOutcome::Failed { output: e.0 },
         };
         if !force_with_lease {
-            if let Some(outcome) = self.try_chain_push("origin", branch, branch, set_upstream, &ChainPushLimits::default()) {
+            if let Some(outcome) = self.try_chain_push_with_progress("origin", branch, branch, set_upstream, &ChainPushLimits::default(), progress_listener) {
                 return outcome;
             }
         }
@@ -761,6 +779,17 @@ impl Git {
     }
 
     pub fn push(&self, set_upstream: bool, force_with_lease: bool, tags: bool) -> Result<SyncOutcome, GitError> {
+        self.push_with_progress(set_upstream, force_with_lease, tags, None)
+    }
+
+    /// Pushes the current branch like [`Git::push`] and reports live chain push progress.
+    pub fn push_with_progress(
+        &self,
+        set_upstream: bool,
+        force_with_lease: bool,
+        tags: bool,
+        progress_listener: Option<&ChainPushListener>,
+    ) -> Result<SyncOutcome, GitError> {
         if !force_with_lease && !tags {
             if let Some(current) = self.current_branch() {
                 if let Ok(branch) = validate_ref_arg("branch", &current) {
@@ -773,7 +802,7 @@ impl Git {
                         }
                     };
                     if let Some(dest) = dest {
-                        if let Some(outcome) = self.try_chain_push("origin", branch, &dest, set_upstream, &ChainPushLimits::default()) {
+                        if let Some(outcome) = self.try_chain_push_with_progress("origin", branch, &dest, set_upstream, &ChainPushLimits::default(), progress_listener) {
                             return Ok(outcome);
                         }
                     }
@@ -852,12 +881,20 @@ impl Git {
         Some((commits, remote_tip))
     }
 
-    fn commit_changes(&self, parent: Option<&str>, commit: &str) -> Result<Vec<RawChange>, GitError> {
+    fn commit_changes(
+        &self,
+        parent: Option<&str>,
+        commit: &str,
+        on_raw_changes: Option<&dyn Fn(usize)>,
+    ) -> Result<Vec<RawChange>, GitError> {
         let out = match parent {
             Some(p) => self.run(&["diff-tree", "-r", "--raw", "--no-renames", "-z", "--no-commit-id", p, commit])?,
             None => self.run(&["diff-tree", "-r", "--raw", "--no-renames", "-z", "--no-commit-id", "--root", commit])?,
         };
         let mut changes = parse_raw_diff(&out)?;
+        if let Some(on_raw_changes) = on_raw_changes {
+            on_raw_changes(changes.len());
+        }
         self.fill_change_sizes(&mut changes)?;
         Ok(changes)
     }
@@ -903,6 +940,7 @@ impl Git {
 
     /// Runs chain pushing when the unpushed commits include a giant commit.
     /// Returns None when a normal push should run instead.
+    #[cfg(test)]
     fn try_chain_push(
         &self,
         remote: &str,
@@ -911,12 +949,33 @@ impl Git {
         set_upstream: bool,
         limits: &ChainPushLimits,
     ) -> Option<SyncOutcome> {
+        self.try_chain_push_with_progress(remote, local_branch, dest_branch, set_upstream, limits, None)
+    }
+
+    fn try_chain_push_with_progress(
+        &self,
+        remote: &str,
+        local_branch: &str,
+        dest_branch: &str,
+        set_upstream: bool,
+        limits: &ChainPushLimits,
+        progress_listener: Option<&ChainPushListener>,
+    ) -> Option<SyncOutcome> {
         let (commits, remote_tip) = self.unpushed_commits(remote, local_branch)?;
         if commits.is_empty() {
             return None;
         }
         let mut steps: Vec<ChainStep> = Vec::with_capacity(commits.len());
         let mut has_giant = false;
+        let announced = std::cell::Cell::new(false);
+        let on_raw = |n: usize| {
+            if !announced.get() && n >= limits.min_files {
+                announced.set(true);
+                if let Some(listener) = progress_listener {
+                    listener(ChainPushProgress::preparing());
+                }
+            }
+        };
         let mut previous = remote_tip;
         for (idx, sha) in commits.iter().enumerate() {
             let parents = self.commit_parents(sha)?;
@@ -933,9 +992,14 @@ impl Git {
                 (None, Some(_)) if idx == 0 => {}
                 _ => return None,
             }
-            let changes = self.commit_changes(parent.as_deref(), sha).ok()?;
+            let changes = self.commit_changes(parent.as_deref(), sha, Some(&on_raw)).ok()?;
             let total_bytes: u64 = changes.iter().map(|c| c.size).sum();
             if is_chain_giant(changes.len(), total_bytes, limits) {
+                if !announced.replace(true) {
+                    if let Some(listener) = progress_listener {
+                        listener(ChainPushProgress::preparing());
+                    }
+                }
                 has_giant = true;
                 steps.push(ChainStep::Giant { commit: sha.clone(), parent, changes });
             } else {
@@ -946,7 +1010,7 @@ impl Git {
         if !has_giant {
             return None;
         }
-        Some(scrub_sync_outcome(self.execute_chain_plan(remote, local_branch, dest_branch, &steps, set_upstream, limits)))
+        Some(scrub_sync_outcome(self.execute_chain_plan(remote, local_branch, dest_branch, &steps, set_upstream, limits, progress_listener)))
     }
 
     fn execute_chain_plan(
@@ -957,10 +1021,29 @@ impl Git {
         steps: &[ChainStep],
         set_upstream: bool,
         limits: &ChainPushLimits,
+        progress_listener: Option<&ChainPushListener>,
     ) -> SyncOutcome {
         let mut outputs: Vec<String> = Vec::new();
         let mut pending_last: Option<&str> = None;
         let total = steps.len();
+        let mut bursts_total = 0usize;
+        let mut bytes_total = 0u64;
+        for step in steps {
+            if let ChainStep::Giant { changes, .. } = step {
+                bursts_total += plan_chain_bursts(changes, limits.max_burst_bytes).len();
+                bytes_total += changes.iter().map(|c| c.size).sum::<u64>();
+            }
+        }
+        let mut progress = ChainProgressTracker {
+            listener: progress_listener,
+            bursts_total,
+            bytes_total,
+            build_bytes: 0,
+            upload_bytes: 0,
+        };
+        progress.emit(ChainPushStage::Planning, 0, 0, 0);
+        let last_giant = steps.iter().rposition(|s| matches!(s, ChainStep::Giant { .. }));
+        let mut bursts_before = 0usize;
         for (idx, step) in steps.iter().enumerate() {
             match step {
                 ChainStep::Normal(sha) => pending_last = Some(sha.as_str()),
@@ -972,8 +1055,26 @@ impl Git {
                     }
                     let last_step = idx + 1 == total;
                     let source = if last_step { local_branch } else { commit.as_str() };
-                    match self.chain_push_commit(remote, dest_branch, source, commit, parent.as_deref(), changes, set_upstream && last_step, limits) {
-                        Ok(line) => outputs.push(line),
+                    let bursts = plan_chain_bursts(changes, limits.max_burst_bytes);
+                    let final_giant = last_giant == Some(idx);
+                    match self.chain_push_commit(
+                        remote,
+                        dest_branch,
+                        source,
+                        commit,
+                        parent.as_deref(),
+                        changes,
+                        &bursts,
+                        set_upstream && last_step,
+                        limits,
+                        &mut progress,
+                        bursts_before,
+                        final_giant,
+                    ) {
+                        Ok(line) => {
+                            bursts_before += bursts.len();
+                            outputs.push(line);
+                        }
                         Err(msg) => return SyncOutcome::Failed { output: msg },
                     }
                 }
@@ -984,6 +1085,7 @@ impl Git {
                 return SyncOutcome::Failed { output: msg };
             }
         }
+        progress.emit(ChainPushStage::Done, bursts_total, bytes_total, (bursts_total * 2) as u32);
         SyncOutcome::Success { output: outputs.join("\n") }
     }
 
@@ -1014,16 +1116,23 @@ impl Git {
         commit: &str,
         parent: Option<&str>,
         changes: &[RawChange],
+        bursts: &[Vec<usize>],
         set_upstream: bool,
         limits: &ChainPushLimits,
+        progress: &mut ChainProgressTracker<'_>,
+        bursts_before: usize,
+        final_giant: bool,
     ) -> Result<String, String> {
         let commit_tree = self
             .rev_parse(&format!("{commit}^{{tree}}"))
             .ok_or_else(|| "Could not read the commit tree for the chain push.".to_string())?;
-        let bursts = plan_chain_bursts(changes, limits.max_burst_bytes);
         if bursts.is_empty() {
             return Err("The commit has no file changes to chain push.".into());
         }
+        let burst_bytes: Vec<u64> = bursts
+            .iter()
+            .map(|burst| burst.iter().map(|&i| changes[i].size).sum())
+            .collect();
         let index_path = std::env::temp_dir().join(format!(
             "patchwork-chain-index-{}-{}",
             std::process::id(),
@@ -1047,6 +1156,12 @@ impl Git {
             let mut chain: Vec<String> = Vec::new();
             let n = bursts.len();
             for (i, burst) in bursts.iter().enumerate() {
+                progress.emit(
+                    ChainPushStage::Building,
+                    bursts_before + i + 1,
+                    progress.build_bytes,
+                    (2 * bursts_before + i) as u32,
+                );
                 self.apply_chain_burst(&index_file, changes, burst)?;
                 let tree = String::from_utf8_lossy(&self.run_env(&["write-tree"], &[("GIT_INDEX_FILE", index_file.as_str())])?)
                     .trim()
@@ -1058,6 +1173,7 @@ impl Git {
                 let k = self.commit_tree_patchwork(&tree, Some(&parent_sha), &message)?;
                 parent_sha = k.clone();
                 chain.push(k);
+                progress.build_bytes += burst_bytes[i];
             }
             Ok((base_commit, chain))
         })();
@@ -1075,6 +1191,12 @@ impl Git {
             return Err(format!("Could not start the chain push: {}", redact_url_credentials(text.trim())));
         }
         for (i, k) in chain.iter().enumerate() {
+            progress.emit(
+                ChainPushStage::Uploading,
+                bursts_before + i + 1,
+                progress.upload_bytes,
+                (2 * bursts_before + bursts.len() + i) as u32,
+            );
             let spec = format!("{k}:refs/heads/{temp_branch}");
             let (ok, text) = self.try_run(&["push", "--no-verify", "--porcelain", remote, &spec]);
             if !ok {
@@ -1090,6 +1212,15 @@ impl Git {
                 }
                 return Err(msg);
             }
+            progress.upload_bytes += burst_bytes[i];
+        }
+        if final_giant {
+            progress.emit(
+                ChainPushStage::Finalizing,
+                bursts_before + chain.len(),
+                progress.upload_bytes,
+                ((bursts_before + chain.len()) * 2) as u32,
+            );
         }
         let spec = format!("{source}:refs/heads/{dest_branch}");
         let mut args: Vec<&str> = vec!["push"];
@@ -1715,6 +1846,143 @@ impl Default for ChainPushLimits {
             min_files: CHAIN_PUSH_FILE_THRESHOLD,
             max_burst_bytes: CHAIN_PUSH_BURST_BYTES,
             trigger_bytes: CHAIN_PUSH_BURST_BYTES,
+        }
+    }
+}
+
+/// Stage of a live chain push shown in the progress bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainPushStage {
+    Planning,
+    Building,
+    Uploading,
+    Finalizing,
+    Done,
+}
+
+/// A live chain push progress snapshot. `burst` is the 1-based burst in progress and `bursts`
+/// is the total burst count across all giant commits in the push.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChainPushProgress {
+    pub stage: ChainPushStage,
+    pub burst: usize,
+    pub bursts: usize,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    /// Completed build/upload steps and the total number of steps in this push.
+    pub work_done: u32,
+    pub work_total: u32,
+    /// Push task that produced this snapshot. 0 for direct listeners; the app's broadcast
+    /// listener stamps its active push id so late events from an older push cannot restore
+    /// a cleared progress bar.
+    pub push_id: u64,
+}
+
+impl ChainPushProgress {
+    /// Snapshot sent before planning totals are known.
+    fn preparing() -> Self {
+        Self {
+            stage: ChainPushStage::Planning,
+            burst: 0,
+            bursts: 0,
+            bytes_done: 0,
+            bytes_total: 0,
+            work_done: 0,
+            work_total: 0,
+            push_id: 0,
+        }
+    }
+
+    /// True when this snapshot belongs to the active push. Late snapshots from a finished
+    /// or replaced push are rejected so they cannot restore a cleared progress bar.
+    pub fn belongs_to(&self, active_push_id: Option<u64>) -> bool {
+        self.push_id != 0 && active_push_id == Some(self.push_id)
+    }
+
+    /// Overall completion from 0.0 to 1.0. Planning takes the first 5%, each burst's build
+    /// and upload steps share 90%, and finishing takes the last 3%. The value never moves
+    /// backwards across bursts and across several giant commits.
+    pub fn fraction(&self) -> f32 {
+        match self.stage {
+            ChainPushStage::Planning => 0.0,
+            ChainPushStage::Finalizing => 0.97,
+            ChainPushStage::Done => 1.0,
+            ChainPushStage::Building | ChainPushStage::Uploading => {
+                let total = self.work_total.max(1) as f32;
+                0.05 + 0.90 * (self.work_done.min(self.work_total) as f32 / total)
+            }
+        }
+    }
+
+    /// Whole-number completion percentage for display.
+    pub fn percent(&self) -> u32 {
+        (self.fraction() * 100.0).round() as u32
+    }
+
+    /// Short line shown beside the progress bar.
+    pub fn label(&self) -> String {
+        match self.stage {
+            ChainPushStage::Planning => "Preparing chain push…".to_string(),
+            ChainPushStage::Building => format!(
+                "Building burst {} of {} · {} of {}",
+                self.burst,
+                self.bursts,
+                crate::util::format_bytes(self.bytes_done),
+                crate::util::format_bytes(self.bytes_total)
+            ),
+            ChainPushStage::Uploading => format!(
+                "Uploading burst {} of {} · {} of {}",
+                self.burst,
+                self.bursts,
+                crate::util::format_bytes(self.bytes_done),
+                crate::util::format_bytes(self.bytes_total)
+            ),
+            ChainPushStage::Finalizing => "Finishing chain push…".to_string(),
+            ChainPushStage::Done => "Chain push complete".to_string(),
+        }
+    }
+}
+
+/// Callback that receives live chain push progress snapshots.
+pub type ChainPushListener = Arc<dyn Fn(ChainPushProgress) + Send + Sync>;
+
+static CHAIN_PUSH_EVENTS: LazyLock<broadcast::Sender<ChainPushProgress>> = LazyLock::new(|| broadcast::channel(256).0);
+
+/// Subscribes to live chain push progress events sent by [`chain_push_broadcast_listener`].
+pub fn chain_push_events() -> broadcast::Receiver<ChainPushProgress> {
+    CHAIN_PUSH_EVENTS.subscribe()
+}
+
+/// Listener used by the app's push tasks: stamps the push id and forwards progress to
+/// [`chain_push_events`].
+pub fn chain_push_broadcast_listener(push_id: u64) -> ChainPushListener {
+    Arc::new(move |mut progress| {
+        progress.push_id = push_id;
+        let _ = CHAIN_PUSH_EVENTS.send(progress);
+    })
+}
+
+struct ChainProgressTracker<'a> {
+    listener: Option<&'a ChainPushListener>,
+    bursts_total: usize,
+    bytes_total: u64,
+    build_bytes: u64,
+    upload_bytes: u64,
+}
+
+impl ChainProgressTracker<'_> {
+    fn emit(&self, stage: ChainPushStage, burst: usize, bytes_done: u64, work_done: u32) {
+        if let Some(listener) = self.listener {
+            listener(ChainPushProgress {
+                stage,
+                burst,
+                bursts: self.bursts_total,
+                bytes_done,
+                bytes_total: self.bytes_total,
+                work_done,
+                work_total: (self.bursts_total * 2) as u32,
+                push_id: 0,
+            });
         }
     }
 }
@@ -3137,9 +3405,21 @@ mod tests {
         repo.git.stage_all().unwrap();
         let first = repo.git.commit("Giant first commit", "", false).unwrap();
         let origin = bare_origin(&repo);
+        let events: Arc<std::sync::Mutex<Vec<ChainPushProgress>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let listener: ChainPushListener = Arc::new(move |p: ChainPushProgress| {
+            sink.lock().unwrap().push(p);
+        });
 
-        let published = repo.git.publish_branch("main").expect("publish branch should chain push");
+        let published = repo
+            .git
+            .publish_branch_with_progress("main", Some(&listener))
+            .expect("publish branch should chain push");
         assert!(published.contains("Chain push"), "unexpected publish output: {published}");
+        let publish_events = events.lock().unwrap().clone();
+        assert_eq!(publish_events.first().unwrap().stage, ChainPushStage::Planning);
+        assert_eq!(publish_events.last().unwrap().stage, ChainPushStage::Done);
+        assert_eq!(publish_events.last().unwrap().percent(), 100);
         let remote = &origin.0;
         assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), first);
         assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
@@ -3151,11 +3431,19 @@ mod tests {
         }
         repo.git.stage_all().unwrap();
         let second = repo.git.commit("Giant second commit", "", false).unwrap();
-        let pushed = repo.git.push(false, false, false).expect("push should run");
+        events.lock().unwrap().clear();
+        let pushed = repo
+            .git
+            .push_with_progress(false, false, false, Some(&listener))
+            .expect("push should run");
         match &pushed {
             SyncOutcome::Success { output } => assert!(output.contains("Chain push"), "unexpected push output: {output}"),
             other => panic!("push failed: {other:?}"),
         }
+        let push_events = events.lock().unwrap().clone();
+        assert_eq!(push_events.first().unwrap().stage, ChainPushStage::Planning);
+        assert_eq!(push_events.last().unwrap().stage, ChainPushStage::Done);
+        assert_eq!(push_events.last().unwrap().percent(), 100);
         assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), second);
         assert_eq!(git_output(remote, &["rev-list", "--count", "refs/heads/main"]), "2");
         assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
@@ -3196,6 +3484,140 @@ mod tests {
         assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), local_tip);
         assert_eq!(git_output(remote, &["rev-list", "--count", "refs/heads/main"]), "4");
         assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
+    }
+
+    #[test]
+    fn chain_push_progress_reports_each_burst_and_completes() {
+        let repo = temp_repo();
+        let origin = bare_origin(&repo);
+        write(&repo, "base.txt", "base\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("base", "", false).unwrap();
+        assert!(repo.git.push_branch("main", true, false).is_success());
+
+        for i in 0..510 {
+            write(&repo, &format!("bulk/file-{i:04}.txt"), &format!("progress content {i:04}\n"));
+        }
+        repo.git.stage_all().unwrap();
+        let giant = repo.git.commit("Giant progress commit", "", false).unwrap();
+
+        let events: Arc<std::sync::Mutex<Vec<ChainPushProgress>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let listener: ChainPushListener = Arc::new(move |p: ChainPushProgress| {
+            sink.lock().unwrap().push(p);
+        });
+        let limits = ChainPushLimits { min_files: 500, max_burst_bytes: 4096, trigger_bytes: CHAIN_PUSH_BURST_BYTES };
+        let outcome = repo
+            .git
+            .try_chain_push_with_progress("origin", "main", "main", false, &limits, Some(&listener))
+            .expect("chain push should run");
+        assert!(outcome.is_success(), "chain push failed: {outcome:?}");
+        let events = events.lock().unwrap().clone();
+        assert!(events.len() >= 5, "expected planning, burst and done events: {}", events.len());
+        assert_eq!(events.first().unwrap().stage, ChainPushStage::Planning);
+        assert_eq!(events.first().unwrap().percent(), 0);
+
+        let done = events.last().unwrap();
+        assert_eq!(done.stage, ChainPushStage::Done);
+        assert_eq!(done.percent(), 100);
+        assert_eq!(done.bytes_done, done.bytes_total);
+        assert!(done.bytes_total > 0);
+        assert_eq!(done.label(), "Chain push complete");
+        assert!(done.bursts >= 2, "expected several bursts, got {}", done.bursts);
+
+        let building: Vec<usize> = events.iter().filter(|e| e.stage == ChainPushStage::Building).map(|e| e.burst).collect();
+        let uploading: Vec<usize> = events.iter().filter(|e| e.stage == ChainPushStage::Uploading).map(|e| e.burst).collect();
+        assert_eq!(building, (1..=done.bursts).collect::<Vec<_>>());
+        assert_eq!(uploading, (1..=done.bursts).collect::<Vec<_>>());
+        assert!(events.iter().any(|e| e.stage == ChainPushStage::Finalizing));
+        assert!(events.iter().any(|e| e.label().starts_with("Uploading burst 2 of")));
+        // The preliminary planning snapshot may arrive before the totals are known; every
+        // snapshot after it reports the same totals, and the bar never moves backwards.
+        let mut previous = 0.0f32;
+        for event in events.iter().filter(|event| event.bursts > 0) {
+            assert_eq!(
+                (event.bytes_total, event.bursts),
+                (done.bytes_total, done.bursts)
+            );
+            assert!(event.fraction() >= previous, "progress moved backwards: {events:?}");
+            previous = event.fraction();
+            assert!(event.fraction() <= 1.0);
+        }
+        assert_eq!(git_output(&origin.0, &["rev-parse", "refs/heads/main"]), giant);
+        assert_eq!(
+            git_output(&origin.0, &["for-each-ref", "--format=%(refname)", "refs/heads"]),
+            "refs/heads/main"
+        );
+    }
+
+    #[test]
+    fn chain_push_progress_fraction_covers_every_stage() {
+        let base = ChainPushProgress {
+            stage: ChainPushStage::Planning,
+            burst: 0,
+            bursts: 3,
+            bytes_done: 0,
+            bytes_total: 3000,
+            work_done: 0,
+            work_total: 6,
+            push_id: 0,
+        };
+        assert_eq!(base.percent(), 0);
+        assert_eq!(base.label(), "Preparing chain push…");
+        let building = ChainPushProgress { stage: ChainPushStage::Building, burst: 1, ..base.clone() };
+        let uploading = ChainPushProgress { stage: ChainPushStage::Uploading, burst: 1, work_done: 3, ..base.clone() };
+        let uploading_last = ChainPushProgress { stage: ChainPushStage::Uploading, burst: 3, work_done: 5, ..base.clone() };
+        let finalizing = ChainPushProgress { stage: ChainPushStage::Finalizing, ..base.clone() };
+        assert!(base.fraction() < building.fraction());
+        assert!(building.fraction() < uploading.fraction());
+        assert!(uploading_last.fraction() < finalizing.fraction());
+        assert_eq!(finalizing.percent(), 97);
+        assert!(uploading.label().starts_with("Uploading burst 1 of 3"));
+        assert!(building.label().starts_with("Building burst 1 of 3"));
+        let done = ChainPushProgress { stage: ChainPushStage::Done, burst: 3, ..base.clone() };
+        assert_eq!(done.percent(), 100);
+        assert_eq!(done.label(), "Chain push complete");
+        // A single-burst push still shows a moving bar.
+        let single = ChainPushProgress { stage: ChainPushStage::Uploading, burst: 1, bursts: 1, work_done: 1, work_total: 2, ..base.clone() };
+        assert!(single.fraction() > 0.0 && single.fraction() < 0.97);
+        assert!(single.label().starts_with("Uploading burst 1 of 1"));
+        assert_eq!(ChainPushProgress { stage: ChainPushStage::Finalizing, ..single }.percent(), 97);
+    }
+
+    #[test]
+    fn chain_push_progress_events_are_scoped_to_their_push() {
+        let event = ChainPushProgress {
+            stage: ChainPushStage::Uploading,
+            burst: 1,
+            bursts: 1,
+            bytes_done: 10,
+            bytes_total: 20,
+            work_done: 1,
+            work_total: 2,
+            push_id: 7,
+        };
+        assert!(event.belongs_to(Some(7)));
+        assert!(!event.belongs_to(Some(8)), "another push must not accept this event");
+        assert!(!event.belongs_to(None), "a finished push must reject late events");
+        let mut unstamped = event.clone();
+        unstamped.push_id = 0;
+        assert!(!unstamped.belongs_to(Some(0)), "unstamped events must never match");
+
+        let listener = chain_push_broadcast_listener(42);
+        let mut rx = chain_push_events();
+        listener(unstamped);
+        let mut received = None;
+        for _ in 0..8 {
+            match rx.try_recv() {
+                Ok(ev) if ev.push_id == 42 => {
+                    received = Some(ev);
+                    break;
+                }
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        assert_eq!(received.expect("broadcast listener must stamp the push id").push_id, 42);
     }
 
     #[test]

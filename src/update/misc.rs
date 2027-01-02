@@ -1729,6 +1729,7 @@ impl App {
                     self.local.status = Load::Idle;
                     self.local.diff = None;
                 }
+                self.recompute_resume_repo();
                 self.toast_success("Repository removed from Patchwork.");
                 Task::none()
             }

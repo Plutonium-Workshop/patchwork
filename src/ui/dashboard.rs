@@ -5,7 +5,7 @@
 
 use crate::app::App;
 use crate::message::Message;
-use crate::state::{LoginMsg, Route, TutorialMsg, TUTORIAL_STEP_COUNT};
+use crate::state::{LocalMsg, LoginMsg, Route, TutorialMsg, TUTORIAL_STEP_COUNT};
 use crate::ui::common::*;
 use crate::ui::style::ButtonKind;
 use iced::widget::text::Wrapping;
@@ -33,6 +33,61 @@ pub fn view(app: &App) -> El<'_> {
         .push(text("Choose where to work").size(14).color(c.text_secondary))
         .push(Space::new(Length::Shrink, Length::Fixed(22.0)))
         .push(actions);
+
+    if let Some(repo) = app.resume_repo.clone() {
+        let opened = if repo.last_opened > 0 {
+            format!("Last opened {}", crate::util::relative_time_now(repo.last_opened))
+        } else {
+            "Open in this window".to_string()
+        };
+        let label_font = iced::Font { weight: iced::font::Weight::Semibold, ..iced::Font::DEFAULT };
+        let details = Column::new()
+            .spacing(2)
+            .width(Length::Fill)
+            .push(text("WHERE YOU LEFT OFF".to_string()).size(10.5).color(c.text_secondary).font(label_font))
+            .push(text(repo.name.clone()).size(15).color(c.text).font(label_font))
+            .push(
+                text(repo.path.clone())
+                    .size(11.5)
+                    .color(c.text_muted)
+                    .font(crate::ui::common::MONO)
+                    .wrapping(Wrapping::Word),
+            )
+            .push(text(opened).size(11.5).color(c.text_secondary));
+        let mut row = Row::new()
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .push(icons::icon("fa-folder-open", 18.0, c.accent))
+            .push(details)
+            .push(btn_icon_sm(
+                c,
+                "folder-open",
+                "Open repository",
+                Some(Message::Local(LocalMsg::OpenRepo(repo.path.clone()))),
+                ButtonKind::Primary,
+            ));
+        if app.vscode.is_some() {
+            row = row.push(btn_icon_sm(
+                c,
+                "code",
+                "Open in VS Code",
+                Some(Message::Local(LocalMsg::OpenInVscode(repo.path.clone()))),
+                ButtonKind::Secondary,
+            ));
+        }
+        content = content.push(Space::new(Length::Shrink, Length::Fixed(20.0)));
+        content = content.push(
+            container(row)
+                .width(Length::Fill)
+                .max_width(680.0)
+                .padding([12, 16])
+                .style(move |_t| container::Style {
+                    background: Some(Background::Color(cc.surface)),
+                    border: Border { color: cc.border, width: 1.0, radius: 16.0.into() },
+                    ..container::Style::default()
+                }),
+        );
+    }
 
     if guest {
         content = content.push(Space::new(Length::Shrink, Length::Fixed(20.0)));

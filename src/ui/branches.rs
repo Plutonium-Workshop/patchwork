@@ -114,6 +114,7 @@ pub fn view(app: &App) -> El<'_> {
 
 fn branches_body<'a>(app: &'a App, branches: &[BranchInfo]) -> El<'a> {
     let c = &app.colors;
+    let busy = app.local.busy || app.local.publish_busy || app.local.committing;
     let mut col = Column::new().spacing(12).width(Length::Fill);
 
     let current = branches
@@ -163,7 +164,7 @@ fn branches_body<'a>(app: &'a App, branches: &[BranchInfo]) -> El<'a> {
 
     let mut current_actions = Row::new().spacing(6).align_y(Alignment::Center);
     if has_current {
-        let push_msg = if upstream.is_some() { Some(lmsg(LocalMsg::Push)) } else { Some(lmsg(LocalMsg::PublishBranch)) };
+        let push_msg = if busy { None } else if upstream.is_some() { Some(lmsg(LocalMsg::Push)) } else { Some(lmsg(LocalMsg::PublishBranch)) };
         current_actions = current_actions
             .push(ui::btn_sm(c, "Pull", Some(lmsg(LocalMsg::Pull)), ButtonKind::Secondary))
             .push(ui::btn_sm(c, if upstream.is_some() { "Push" } else { "Publish branch" }, push_msg, ButtonKind::Primary));
@@ -279,7 +280,7 @@ fn branches_body<'a>(app: &'a App, branches: &[BranchInfo]) -> El<'a> {
             continue;
         }
         any_local = true;
-        local_section = local_section.push(local_branch_row(c, b, &current));
+        local_section = local_section.push(local_branch_row(c, b, &current, busy));
     }
     if !any_local {
         local_section = local_section.push(ui::small(c, if filter.is_empty() { "No local branches." } else { "No local branches match the filter." }));
@@ -305,7 +306,7 @@ fn branches_body<'a>(app: &'a App, branches: &[BranchInfo]) -> El<'a> {
     col.into()
 }
 
-fn local_branch_row<'a>(c: &Colors, b: &BranchInfo, current: &str) -> El<'a> {
+fn local_branch_row<'a>(c: &Colors, b: &BranchInfo, current: &str, busy: bool) -> El<'a> {
     let cc = *c;
     let mut info = Row::new().spacing(8).align_y(Alignment::Center)
         .push(ui::icons::icon("branch", 15.0, if b.is_current { c.accent } else { c.text_secondary }))
@@ -335,7 +336,7 @@ fn local_branch_row<'a>(c: &Colors, b: &BranchInfo, current: &str) -> El<'a> {
     if b.is_current {
         actions = actions
             .push(ui::btn_sm(c, "Pull", Some(lmsg(LocalMsg::Pull)), ButtonKind::Secondary))
-            .push(ui::btn_sm(c, if b.upstream.is_some() { "Push" } else { "Publish" }, if b.upstream.is_some() { Some(lmsg(LocalMsg::Push)) } else { Some(lmsg(LocalMsg::PublishBranch)) }, ButtonKind::Primary))
+            .push(ui::btn_sm(c, if b.upstream.is_some() { "Push" } else { "Publish" }, if busy { None } else if b.upstream.is_some() { Some(lmsg(LocalMsg::Push)) } else { Some(lmsg(LocalMsg::PublishBranch)) }, ButtonKind::Primary))
             .push(ui::btn_sm(c, "Upstream", Some(lmsg(LocalMsg::TrackDialog(b.name.clone()))), ButtonKind::Ghost));
     } else {
         let compare = if current.is_empty() {
@@ -345,7 +346,7 @@ fn local_branch_row<'a>(c: &Colors, b: &BranchInfo, current: &str) -> El<'a> {
         };
         actions = actions
             .push(ui::btn_sm(c, "Switch", Some(lmsg(LocalMsg::SwitchBranch(b.name.clone()))), ButtonKind::Primary))
-            .push(ui::btn_sm(c, "Push", Some(lmsg(LocalMsg::PushBranch(b.name.clone()))), ButtonKind::Secondary))
+            .push(ui::btn_sm(c, "Push", if busy { None } else { Some(lmsg(LocalMsg::PushBranch(b.name.clone()))) }, ButtonKind::Secondary))
             .push(ui::btn_sm(c, "Compare", compare, ButtonKind::Secondary))
             .push(ui::btn_sm(c, "Track", Some(lmsg(LocalMsg::TrackDialog(b.name.clone()))), ButtonKind::Ghost))
             .push(ui::btn_sm(c, "Rename", Some(lmsg(LocalMsg::RenameBranchDialog(b.name.clone()))), ButtonKind::Ghost))

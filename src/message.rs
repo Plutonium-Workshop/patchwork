@@ -53,6 +53,7 @@ pub enum Message {
     Ports(PortsMsg),
     CloneStarted(Result<(), String>),
     CloneEvent(crate::clone::CloneEvent),
+    ChainPushProgress(crate::git::ChainPushProgress),
     GitHistory(GitHistoryMsg),
     Templates(TemplatesMsg),
     Cloudflare(CloudflareMsg),

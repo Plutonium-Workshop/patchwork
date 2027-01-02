@@ -426,6 +426,102 @@ pub fn open_in_editor(path: &Path, editor_setting: &str) -> Result<(), String> {
         .map_err(|e| format!("Could not start editor '{}': {e}", program_path.display()))
 }
 
+/// Returns the first VS Code executable found in the default Windows install folders.
+pub fn vscode_from_install_dirs(local_app_data: Option<PathBuf>, program_files: Option<PathBuf>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(local) = local_app_data {
+        candidates.push(local.join(r"Programs\Microsoft VS Code\Code.exe"));
+    }
+    if let Some(pf) = program_files {
+        candidates.push(pf.join(r"Microsoft VS Code\Code.exe"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Detects a VS Code installation: the default install folders first, then the `code`
+/// launcher on PATH.
+pub fn detect_vscode() -> Option<PathBuf> {
+    if let Some(exe) = vscode_from_install_dirs(
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("ProgramFiles").map(PathBuf::from),
+    ) {
+        return Some(exe);
+    }
+    find_vscode_on_path()
+}
+
+#[cfg(windows)]
+fn find_vscode_on_path() -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|path| find_vscode_in_path(&path))
+}
+
+/// Searches PATH for a Windows-runnable VS Code launcher. VS Code's `bin` folder also
+/// ships an extensionless `code` shell script; that script cannot be started on Windows,
+/// so only `code.exe`, `code.cmd` and `code.bat` are accepted.
+#[cfg(windows)]
+fn find_vscode_in_path(path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    for name in ["code.exe", "code.cmd", "code.bat"] {
+        for dir in std::env::split_paths(path_var) {
+            let full = dir.join(name);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn find_vscode_on_path() -> Option<PathBuf> {
+    crate::util::find_executable("code")
+}
+
+/// Builds the command that opens `path` with the detected VS Code executable.
+fn vscode_command(exe: &Path, path: &Path) -> std::process::Command {
+    let ext = exe.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let mut cmd = if ext == "cmd" || ext == "bat" {
+        let mut cmd = std::process::Command::new("cmd.exe");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // /S /C needs the whole command wrapped in one extra pair of quotes so quoted
+            // paths with spaces (both the shim and the repository) survive parsing.
+            cmd.arg("/S").arg("/C");
+            cmd.raw_arg(format!("\"\"{}\" \"{}\"\"", exe.display(), path.display()));
+        }
+        #[cfg(not(windows))]
+        {
+            cmd.arg("/S").arg("/C").arg(exe).arg(path);
+        }
+        cmd
+    } else {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg(path);
+        cmd
+    };
+    hide_console(&mut cmd);
+    cmd
+}
+
+/// Opens a repository folder in VS Code.
+pub fn open_in_vscode(path: &Path) -> Result<(), String> {
+    let exe = detect_vscode().ok_or_else(|| "VS Code was not found on this computer.".to_string())?;
+    vscode_command(&exe, path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not start VS Code: {e}"))
+}
+
+#[cfg(windows)]
+fn hide_console(cmd: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut std::process::Command) {}
+
 /// Starts an installed web browser to the URL without going through the shell host (used as a fallback).
 pub fn open_url_fallback(url: &str) -> Result<(), String> {
     crate::util::open_url(url)
@@ -456,6 +552,74 @@ pub fn windows_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vscode_detection_checks_user_and_system_install_folders() {
+        let root = std::env::temp_dir().join(format!("patchwork-vscode-test-{}", uuid::Uuid::new_v4()));
+        let local = root.join("local");
+        let program_files = root.join("program-files");
+        assert!(vscode_from_install_dirs(Some(local.clone()), Some(program_files.clone())).is_none());
+        assert!(vscode_from_install_dirs(None, None).is_none());
+
+        let local_exe = local
+            .join("Programs")
+            .join("Microsoft VS Code")
+            .join("Code.exe");
+        std::fs::create_dir_all(local_exe.parent().unwrap()).unwrap();
+        std::fs::write(&local_exe, b"MZ").unwrap();
+        assert_eq!(
+            vscode_from_install_dirs(Some(local.clone()), Some(program_files.clone())),
+            Some(local_exe)
+        );
+
+        // Without LOCALAPPDATA, the machine-wide Program Files folder is used.
+        let pf_exe = program_files.join("Microsoft VS Code").join("Code.exe");
+        std::fs::create_dir_all(pf_exe.parent().unwrap()).unwrap();
+        std::fs::write(&pf_exe, b"MZ").unwrap();
+        assert_eq!(
+            vscode_from_install_dirs(None, Some(program_files.clone())),
+            Some(pf_exe)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vscode_path_detection_prefers_windows_launchers() {
+        let root = std::env::temp_dir().join(format!("patchwork-vscode-path-{}", uuid::Uuid::new_v4()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // VS Code's bin folder ships an extensionless POSIX script next to code.cmd; skip it.
+        std::fs::write(bin.join("code"), b"#!/bin/sh\n").unwrap();
+        let path_var = std::ffi::OsString::from(bin.as_os_str());
+        assert!(find_vscode_in_path(&path_var).is_none());
+
+        let shim = bin.join("code.cmd");
+        std::fs::write(&shim, b"@echo off\r\n").unwrap();
+        assert_eq!(find_vscode_in_path(&path_var), Some(shim));
+
+        let exe = bin.join("code.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        assert_eq!(find_vscode_in_path(&path_var), Some(exe));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vscode_cmd_shim_launches_with_spaces_in_paths() {
+        let root = std::env::temp_dir().join(format!("patchwork vscode shim {}", uuid::Uuid::new_v4()));
+        let bin = root.join("Program Files").join("Microsoft VS Code").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let shim = bin.join("code.cmd");
+        std::fs::write(&shim, "@echo off\r\necho %~1>\"%~dp0called.txt\"\r\n").unwrap();
+        let repo = root.join("My Projects").join("demo repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let status = vscode_command(&shim, &repo).status().expect("cmd shim should start");
+        assert!(status.success(), "cmd shim exited with {status}");
+        let called = std::fs::read_to_string(bin.join("called.txt")).expect("shim should write its argument");
+        assert_eq!(called.trim(), repo.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn deep_link_parsing() {

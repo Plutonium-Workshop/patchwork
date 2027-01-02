@@ -142,10 +142,12 @@ impl App {
                 self.local.busy = false;
                 self.local.last_loaded = None;
                 let _ = self.db.set_setting("last_local_repo", "");
+                self.recompute_resume_repo();
                 Task::none()
             }
             LocalMsg::RepoListLoaded(list) => {
                 self.local.repo_list = list;
+                self.recompute_resume_repo();
                 Task::none()
             }
             LocalMsg::OpenRepo(path) => {
@@ -632,6 +634,9 @@ impl App {
                 Task::none()
             }
             LocalMsg::PublishBranch => {
+                if self.local.busy || self.local.publish_busy || self.local.committing {
+                    return Task::none();
+                }
                 let Some(cur) = self.local.current.clone() else {
                     return Task::none();
                 };
@@ -644,7 +649,9 @@ impl App {
                 }
                 let branch = status.branch.clone();
                 self.local.publish_busy = true;
-                git_task(cur.path, move |g| g.publish_branch(&branch).map_err(|e| e.to_string()), |r| op_done("Publish branch", r, true))
+                let push_id = self.begin_chain_push();
+                let listener = crate::git::chain_push_broadcast_listener(push_id);
+                git_task(cur.path, move |g| g.publish_branch_with_progress(&branch, Some(&listener)).map_err(|e| e.to_string()), |r| op_done("Publish branch", r, true))
             }
             LocalMsg::AbortOperation => {
                 let Some(cur) = self.local.current.clone() else {
@@ -767,12 +774,17 @@ impl App {
                 })
             }
             LocalMsg::Push => {
+                if self.local.busy || self.local.publish_busy || self.local.committing {
+                    return Task::none();
+                }
                 let Some(cur) = self.local.current.clone() else {
                     return Task::none();
                 };
                 let has_upstream = self.local.status.ready().map(|s| s.upstream.is_some()).unwrap_or(true);
                 self.local.busy = true;
-                git_task(cur.path, move |g| g.push(!has_upstream, false, false).map_err(|e| e.to_string()), |r| match r {
+                let push_id = self.begin_chain_push();
+                let listener = crate::git::chain_push_broadcast_listener(push_id);
+                git_task(cur.path, move |g| g.push_with_progress(!has_upstream, false, false, Some(&listener)).map_err(|e| e.to_string()), |r| match r {
                     Ok(outcome) => outcome_to_result("Push", outcome),
                     Err(e) => Message::Local(LocalMsg::SyncDone { label: "Push".into(), result: Err(e) }),
                 })
@@ -924,6 +936,7 @@ impl App {
                 )
             }
             LocalMsg::OpDone { label, result, reload } => {
+                self.end_chain_push();
                 self.local.busy = false;
                 self.local.committing = false;
                 self.local.publish_busy = false;
@@ -945,6 +958,7 @@ impl App {
                 }
             }
             LocalMsg::SyncDone { label, result } => {
+                self.end_chain_push();
                 self.local.busy = false;
                 self.local.publish_busy = false;
                 match &result {
@@ -1056,6 +1070,9 @@ impl App {
                 Task::none()
             }
             LocalMsg::PushBranch(name) => {
+                if self.local.busy || self.local.publish_busy || self.local.committing {
+                    return Task::none();
+                }
                 let Some(cur) = self.local.current.clone() else {
                     return Task::none();
                 };
@@ -1071,7 +1088,9 @@ impl App {
                     .map(|info| info.upstream.is_some())
                     .unwrap_or(false);
                 self.local.busy = true;
-                git_task(cur.path, move |g| Ok::<SyncOutcome, String>(g.push_branch(&b, !has_upstream, false)), |r| match r {
+                let push_id = self.begin_chain_push();
+                let listener = crate::git::chain_push_broadcast_listener(push_id);
+                git_task(cur.path, move |g| Ok::<SyncOutcome, String>(g.push_branch_with_progress(&b, !has_upstream, false, Some(&listener))), |r| match r {
                     Ok(outcome) => Message::Local(LocalMsg::SyncDone { label: "Push branch".into(), result: Ok(outcome) }),
                     Err(e) => Message::Local(LocalMsg::SyncDone { label: "Push branch".into(), result: Err(e) }),
                 })
@@ -1170,6 +1189,14 @@ impl App {
                     if let Err(e) = crate::windows::open_in_editor(&cur.path, &editor) {
                         self.toast_error(format!("Could not open the editor: {e}"));
                     }
+                }
+                Task::none()
+            }
+            LocalMsg::OpenInVscode(path) => {
+                if !std::path::Path::new(&path).is_dir() {
+                    self.toast_error(format!("Repository folder not found: {path}"));
+                } else if let Err(e) = crate::windows::open_in_vscode(std::path::Path::new(&path)) {
+                    self.toast_error(e);
                 }
                 Task::none()
             }

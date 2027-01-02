@@ -3,7 +3,7 @@
 
 use crate::auth::{self, Secret};
 use crate::config::Settings;
-use crate::db::{AccountRow, Db, RecentRepo};
+use crate::db::{pick_resume_repo, AccountRow, Db, LocalRepoRow, RecentRepo};
 use crate::git::Git;
 use crate::github::GitHub;
 use crate::message::Message;
@@ -57,6 +57,15 @@ pub struct App {
     pub pull_view: Option<PullViewState>,
     // Feature state
     pub recent_repos: Vec<RecentRepo>,
+    /// Live chain push progress shown as a bar under the header; None when no chain push is active.
+    pub chain_push: Option<crate::git::ChainPushProgress>,
+    /// Id of the active push task; progress from any other push is ignored.
+    pub chain_push_id: Option<u64>,
+    pub chain_push_next_id: u64,
+    /// Cached Home "Where you left off" repository; recomputed when the open repository or list changes.
+    pub resume_repo: Option<LocalRepoRow>,
+    /// VS Code executable detected for the Home screen "Open in VS Code" offer.
+    pub vscode: Option<PathBuf>,
     pub repos: ReposState,
     pub remote: RemoteRepoState,
     pub issues: IssuesState,
@@ -185,6 +194,7 @@ impl App {
         let login = LoginUi { client_id_input: settings.oauth_client_id.clone(), ..Default::default() };
         let settings_ui = SettingsUiState { clone_dir_input: settings.clone_dir.clone(), ..Default::default() };
         let recent = db.recent_list(12);
+        let vscode = windows::detect_vscode();
         let mut terminal_ui = TerminalUiState::default();
         if let Some(local) = &last_local {
             terminal_ui.cwd = local.path.clone();
@@ -226,6 +236,11 @@ impl App {
             issue_view: None,
             pull_view: None,
             recent_repos: recent,
+            chain_push: None,
+            chain_push_id: None,
+            chain_push_next_id: 0,
+            resume_repo: None,
+            vscode,
             repos: ReposState::default(),
             remote: RemoteRepoState::default(),
             issues: IssuesState::default(),
@@ -269,6 +284,7 @@ impl App {
             pending_terminal_notice: false,
         };
         app.sidebar_visible = app.settings.sidebar_visible;
+        app.recompute_resume_repo();
         app.maybe_open_tutorial_after_sign_in();
         app.templates.local_dest = app.settings.clone_dir.clone();
         app.terminals.preferred_shell = app.settings.terminal_shell.clone();
@@ -552,8 +568,14 @@ impl App {
     /// Triggers the data loads needed when a route becomes visible.
     pub fn apply_route_load(&mut self, route: &Route) -> Task<Message> {
         match route {
-            // The dashboard is the minimal landing page; it needs no GitHub data.
-            Route::Dashboard => Task::none(),
+            // The dashboard is the minimal landing page; it needs no GitHub data, but it
+            // refreshes the saved repositories and VS Code detection for the resume card.
+            Route::Dashboard => {
+                self.sync_detected_repos();
+                self.recompute_resume_repo();
+                self.vscode = windows::detect_vscode();
+                Task::none()
+            }
             Route::Repositories => {
                 if self.signed_in() {
                     self.update_repos(ReposMsg::Refresh)
@@ -688,6 +710,7 @@ impl App {
         self.compare.repo_path = None;
         let _ = self.db.local_touch(&path.to_string_lossy(), &name);
         self.local.repo_list = self.db.local_list();
+        self.recompute_resume_repo();
         let _ = self.db.set_setting("last_local_repo", &path.to_string_lossy());
         let refresh = self.update_local(LocalMsg::Refresh);
         if navigate {
@@ -699,6 +722,28 @@ impl App {
 
     pub fn local_git(&self) -> Option<Git> {
         self.local.current.as_ref().map(|r| Git::new(r.path.clone()))
+    }
+
+    /// Recomputes the cached repository shown on the Home resume card. Call this when the
+    /// open repository or saved repository list changes instead of checking folders while drawing.
+    pub fn recompute_resume_repo(&mut self) {
+        let current = self.local.current.as_ref().map(|r| r.path.to_string_lossy().into_owned());
+        self.resume_repo = pick_resume_repo(current.as_deref(), &self.local.repo_list, |p| std::path::Path::new(p).is_dir());
+    }
+
+    /// Starts a new chain push progress scope. Events from older pushes are ignored.
+    pub fn begin_chain_push(&mut self) -> u64 {
+        self.chain_push_next_id = self.chain_push_next_id.wrapping_add(1).max(1);
+        let id = self.chain_push_next_id;
+        self.chain_push_id = Some(id);
+        self.chain_push = None;
+        id
+    }
+
+    /// Clears the progress bar and rejects late progress events from the finished push.
+    pub fn end_chain_push(&mut self) {
+        self.chain_push = None;
+        self.chain_push_id = None;
     }
 
     pub fn workspace_paths(&self) -> Vec<PathBuf> {
@@ -973,6 +1018,7 @@ impl App {
             iced::time::every(Duration::from_millis(200)).map(Message::Tick),
             Subscription::run(terminal_stream),
             Subscription::run(clone_event_stream),
+            Subscription::run(chain_push_stream),
             Subscription::run(markdown_image_stream),
             iced::event::listen_with(|event, _status, _window| match event {
                 iced::Event::Keyboard(k) => Some(Message::Keyboard(k)),
@@ -1098,6 +1144,12 @@ impl App {
             Message::Ports(msg) => self.update_ports(msg),
             Message::CloneStarted(result) => self.handle_clone_started(result),
             Message::CloneEvent(event) => self.handle_clone_event(event),
+            Message::ChainPushProgress(progress) => {
+                if progress.belongs_to(self.chain_push_id) {
+                    self.chain_push = Some(progress);
+                }
+                Task::none()
+            }
             Message::GitHistory(msg) => self.update_git_history(msg),
             Message::Templates(msg) => self.update_templates(msg),
             Message::Cloudflare(msg) => self.update_cloudflare(msg),
@@ -1128,6 +1180,18 @@ fn clone_event_stream() -> impl futures::Stream<Item = Message> {
         loop {
             match rx.recv().await {
                 Ok(ev) => return Some((Message::CloneEvent(ev), rx)),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+}
+
+fn chain_push_stream() -> impl futures::Stream<Item = Message> {
+    futures::stream::unfold(crate::git::chain_push_events(), |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(progress) => return Some((Message::ChainPushProgress(progress), rx)),
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
