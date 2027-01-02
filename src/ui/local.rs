@@ -79,7 +79,7 @@ fn local_repo_row<'a>(c: &Colors, r: &LocalRepoRow) -> El<'a> {
     } else if r.last_opened > 0 {
         format!("opened {}", crate::util::relative_time_now(r.last_opened))
     } else {
-        "found in your clone folder".to_string()
+        "found in your GitHub folder".to_string()
     };
     title = title.push(small(c, state));
     let mut info = Column::new()

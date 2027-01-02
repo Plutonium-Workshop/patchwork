@@ -616,6 +616,8 @@ pub struct DeviceAuth {
     pub device_code: Secret,
     pub user_code: String,
     pub verification_uri: String,
+    /// OAuth App client ID used to start this device authorization (needed for polling).
+    pub client_id: String,
     pub expires_at: i64,
     pub interval: u64,
 }
@@ -637,7 +639,7 @@ pub struct LoginUi {
 impl Default for LoginUi {
     fn default() -> Self {
         LoginUi {
-            method: LoginMethod::Token,
+            method: LoginMethod::OAuth,
             token_input: String::new(),
             show_token: false,
             client_id_input: String::new(),
@@ -665,7 +667,7 @@ pub enum LoginMsg {
     BackToLogin,
     DismissError,
     TokenValidated { token: Secret, result: Result<(crate::auth::TokenUser, Vec<String>), String> },
-    DeviceRequested(Result<crate::auth::DeviceCode, String>),
+    DeviceRequested { client_id: String, result: Result<crate::auth::DeviceCode, String> },
     DevicePolled(Result<crate::auth::TokenPoll, String>),
     DeviceAuthorized { token: Secret, scopes: Vec<String> },
 }
@@ -2617,6 +2619,8 @@ impl SettingsSection {
 
 pub struct SettingsUiState {
     pub section: SettingsSection,
+    /// Draft text for the GitHub folder field, so clearing the field never snaps back.
+    pub clone_dir_input: String,
     pub cache_size: usize,
     pub capture_action: Option<String>,
     pub capture_error: Option<String>,
@@ -2628,6 +2632,7 @@ impl Default for SettingsUiState {
     fn default() -> Self {
         SettingsUiState {
             section: SettingsSection::Appearance,
+            clone_dir_input: String::new(),
             cache_size: 0,
             capture_action: None,
             capture_error: None,
@@ -2651,6 +2656,7 @@ pub enum SettingsMsg {
     SetTerminalFontSize(f32),
     SetTerminalShell(String),
     SetCloneDir(String),
+    CloneDirInput(String),
     BrowseCloneDir,
     SetDefaultBranch(String),
     SetPullStrategy(crate::config::PullStrategy),

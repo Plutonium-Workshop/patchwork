@@ -6,18 +6,16 @@ This document describes how Patchwork talks to GitHub, which permissions it need
 
 ## 1. Authentication
 
-| | Personal access token | OAuth Device Flow |
+| | Sign in with GitHub (OAuth Device Flow) | Personal access token |
 |---|---|---|
-| Entry | Login screen, **Token** | Login screen, **OAuth** + your own OAuth App client ID |
-| Flow | Token is verified with `GET /user`; granted scopes are read from `X-OAuth-Scopes` | `POST https://github.com/login/device/code` with `client_id` and `scope`; the user enters the code at the verification page; Patchwork polls `POST https://github.com/login/oauth/access_token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` |
+| Entry | Login screen, **Sign in with GitHub** button (saved override, built-in OAuth App client ID, or typed client ID) | Login screen, **Use a personal access token instead** |
+| Flow | `POST https://github.com/login/device/code` with `client_id` and `scope`; Patchwork copies the user code to the clipboard and opens the verification page; Patchwork polls `POST https://github.com/login/oauth/access_token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` | Token is verified with `GET /user`; granted scopes are read from `X-OAuth-Scopes` |
 | Stored token | Windows Credential Manager (`Patchwork.GitHub`, target `account-<user id>`) | same |
-| Expiry | Non-expiring classic PAT unless GitHub expires it; `401` marks the session as expired and shows a re-sign-in banner | OAuth App user tokens do not expire; token refresh is **not available** for OAuth Apps (no refresh token), so there is nothing to refresh |
+| Expiry | Non-expiring OAuth App user tokens; a revoked token returns `401`, which marks the session as expired and shows a re-sign-in banner. Token refresh is **not available** for OAuth Apps (no refresh token), so there is nothing to refresh | Non-expiring classic PAT unless GitHub expires it; `401` marks the session as expired and shows a re-sign-in banner |
 
 ### Scopes
 
-Device Flow requests: `repo read:org gist notifications workflow` (`src/auth/mod.rs`, `SCOPES`).
-
-The login screen recommends for PATs: `repo read:org gist notifications workflow read:user user:email`.
+Both sign-in methods request: `repo read:org gist notifications workflow read:user user:email` (`src/auth/mod.rs`, `SCOPES`). The login screen recommends the same list for classic PATs.
 
 | Scope | Needed for |
 |---|---|
@@ -26,7 +24,7 @@ The login screen recommends for PATs: `repo read:org gist notifications workflow
 | `gist` | Gists: list, create, edit, delete, star, comments |
 | `notifications` | Notification threads, mark read/unread, thread subscription |
 | `workflow` | Workflow runs, jobs, logs, cancel, re-run, enable/disable, workflow dispatch |
-| `read:user`, `user:email` | Reading the full user profile (recommended; not always requested by Device Flow) |
+| `read:user`, `user:email` | Reading the full user profile (requested by Device Flow and recommended for classic PATs) |
 | `user:follow` | Follow / unfollow other users (PAT only; not in the Device Flow scope list) |
 | `admin:repo_hook` | Repository webhooks (classic PAT; fine-grained tokens need "Webhooks" repository permission) |
 | `admin:public_key` | Deploy keys |
@@ -89,7 +87,7 @@ GraphQL errors are converted to `ApiError` with the first GraphQL error message;
 2. **Blame:** GitHub does not expose web blame through REST or GraphQL. Blame exists in Patchwork only for local repositories via `git blame` (History screen).
 3. **Wikis:** GitHub has no REST or GraphQL API to read or edit wiki pages. Only the repository `has_wiki` flag is shown and editable. Wiki page editing is BLOCKED, not faked.
 4. **Notification delivery:** user notification inboxes have no webhook or streaming API. Patchwork polls `/notifications` (interval set in Settings → Notifications) while signed in, keeps the last unread IDs in the `alerts` table, and raises a Windows toast for new unread IDs.
-5. **OAuth App token refresh:** OAuth Apps issue non-expiring user tokens and no refresh token. The Device Flow works with a user-supplied client ID; no client secret is embedded. Expiry handling covers revoked or expired PATs (`401`).
+5. **OAuth App token refresh:** OAuth Apps issue non-expiring user tokens and no refresh token. The Device Flow uses a public client ID and no client secret: a saved Settings override, the built-in Patchwork app (`BUILTIN_CLIENT_ID`, overridable with `PATCHWORK_GITHUB_CLIENT_ID` at build time), or a value typed on the login screen. Expiry handling covers revoked or expired tokens (`401`).
 6. **Packages and Codespaces:** client methods exist, but no screens are implemented. Fine-grained token support for some organisation/team endpoints is limited by GitHub's own fine-grained token coverage.
 7. **Repo deletion** requires the `delete_repo` scope on classic PATs; if it is missing, GitHub returns `403` with a message that Patchwork shows.
 8. **Issue/PR bodies and comments** support Markdown text. The new issue and new pull request dialogs and PR review comments use multi-line text areas, while several older inline edit forms and prompt values still store single-line `String` fields (see the tracker). GitHub has no public API to upload issue or pull request attachments, so composer file drops insert text as fenced code blocks and other files as local-path Markdown links.

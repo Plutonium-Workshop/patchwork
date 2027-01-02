@@ -16,7 +16,7 @@ src/
 ├── theme.rs             Material 3-inspired colour tokens derived from the brandmark; tonal light/dark palettes; ANSI colours
 ├── icons.rs             Stroke SVG icon set plus embedded Font Awesome Free 6.7.2 Solid SVGs (fa-* names), cached handles
 ├── util.rs              Paths, time/number formatting, fuzzy matching, opening URLs/paths/Explorer
-├── auth/mod.rs          OAuth Device Flow, token validation, Windows Credential Manager, Secret wrapper
+├── auth/mod.rs          OAuth Device Flow, built-in client ID and resolution, token validation, Windows Credential Manager, Secret wrapper
 ├── cloudflare/          Official Cloudflare API client, serde types, errors + permission guidance,
 │                        DNS import/export helpers (dns_io.rs: BIND/CSV/JSON parse, BIND export),
 │                        Windows Credential Manager helpers for API tokens (service Patchwork.Cloudflare)
@@ -134,7 +134,7 @@ SQLite file at `%LOCALAPPDATA%\Patchwork\patchwork.db` (`util::db_path()`), open
 
 ## 7. Authentication flow
 
-1. `login` screen collects either a PAT or starts the Device Flow (client ID from Settings or entered on the login screen).
+1. `login` screen starts with **Sign in with GitHub** (Device Flow). The client ID comes from a saved Settings override, then the built-in Patchwork OAuth App (`BUILTIN_CLIENT_ID` or `PATCHWORK_GITHUB_CLIENT_ID`), then a value typed on the login screen. When GitHub returns a device code, Patchwork copies the user code to the clipboard and opens the verification page in the browser. A personal access token is the fallback behind **Use a personal access token instead**. A typed client ID is saved to Settings only after GitHub accepts the device-code request.
 2. Token validation calls `GET /user` and reads `X-OAuth-Scopes`.
 3. `auth::store_token("account-<user id>", token)` writes to Windows Credential Manager (service `Patchwork.GitHub`). `auth::Secret` wraps token strings so `Debug` prints `[redacted]`.
 4. Account metadata goes to the `accounts` table; `settings.active_account` points at the active row.

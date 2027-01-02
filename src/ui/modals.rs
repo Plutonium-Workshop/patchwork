@@ -436,7 +436,7 @@ fn clone_view<'a>(c: &'a Colors, f: &'a CloneForm, default_dir: &'a str, clone_u
         f.folder_name.trim().to_string()
     };
     let dest_dir = if f.dest_dir.trim().is_empty() { default_dir.trim() } else { f.dest_dir.trim() };
-    let destination = if dest_dir.is_empty() { format!("{folder} (in your default clone folder)") } else { format!("{dest_dir}/{folder}").replace('\\', "/") };
+    let destination = if dest_dir.is_empty() { format!("{folder} (in your GitHub folder)") } else { format!("{dest_dir}/{folder}").replace('\\', "/") };
     let col = Column::new()
         .spacing(12)
         .width(Length::Fill)

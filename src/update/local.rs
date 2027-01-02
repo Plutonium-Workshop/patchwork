@@ -106,8 +106,8 @@ pub(crate) fn layout_graph(commits: &[CommitNode]) -> Vec<GraphRow> {
     rows
 }
 
-/// Registers every Git repository directly inside `clone_dir` without changing the
-/// last-opened order of repositories already in the database.
+/// Registers every Git repository directly inside the GitHub folder (`clone_dir`) without
+/// changing the last-opened order of repositories already in the database.
 pub(crate) fn register_clone_folder(db: &crate::db::Db, clone_dir: &str) {
     for path in crate::git::repos_in_folder(&PathBuf::from(clone_dir)) {
         let name = path
@@ -1197,7 +1197,7 @@ impl App {
         }
     }
 
-    /// Adds Git repositories found in the clone folder to the Local list.
+    /// Adds Git repositories found in the GitHub folder to the Local list.
     pub(crate) fn sync_detected_repos(&mut self) {
         register_clone_folder(&self.db, &self.settings.clone_dir);
         self.local.repo_list = self.db.local_list();

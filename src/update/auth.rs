@@ -7,22 +7,15 @@ use crate::state::*;
 use iced::Task;
 use std::time::{Duration, Instant};
 
-pub const OAUTH_SCOPES: &str = "repo read:org gist notifications workflow read:user user:email";
-
 impl App {
-    /// Returns the OAuth client id: saved setting first, then the current input field.
-    fn effective_client_id(&mut self) -> Option<String> {
-        let from_input = self.login.client_id_input.trim().to_string();
-        let saved = self.settings.oauth_client_id.trim().to_string();
-        let chosen = if !from_input.is_empty() { from_input } else { saved };
-        if chosen.is_empty() {
-            return None;
-        }
-        if self.settings.oauth_client_id != chosen {
-            self.settings.oauth_client_id = chosen.clone();
-            self.save_settings();
-        }
-        Some(chosen)
+    /// Returns the OAuth client ID: a saved override in Settings first, then the built-in
+    /// Patchwork app, then the value typed on the login screen. A typed ID is saved to
+    /// Settings only after GitHub accepts it (see `DeviceRequested`).
+    fn effective_client_id(&self) -> Option<String> {
+        let saved = self.settings.oauth_client_id.trim();
+        let builtin = auth::builtin_client_id();
+        let typed = self.login.client_id_input.trim();
+        auth::resolve_client_id(saved, builtin, typed).map(str::to_string)
     }
 
     pub(crate) fn update_login(&mut self, msg: LoginMsg) -> Task<Message> {
@@ -75,14 +68,18 @@ impl App {
                 }
                 let Some(client_id) = self.effective_client_id() else {
                     self.login.error = Some(
-                        "Enter the Client ID of your GitHub OAuth App (Settings → Developer settings → OAuth Apps). Patchwork ships no client secret, so the device flow needs your own public client ID.".into(),
+                        "Sign in with GitHub needs a GitHub OAuth App client ID. Enter one on the sign-in screen, or use a personal access token.".into(),
                     );
                     return Task::none();
                 };
                 self.login.busy = true;
                 self.login.error = None;
                 self.login.status = "Requesting a device code from GitHub…".into();
-                Task::perform(async move { auth::request_device_code(&client_id, OAUTH_SCOPES).await }, |r| Message::Login(LoginMsg::DeviceRequested(r)))
+                let request_id = client_id.clone();
+                Task::perform(
+                    async move { auth::request_device_code(&request_id, auth::SCOPES).await },
+                    move |result| Message::Login(LoginMsg::DeviceRequested { client_id: client_id.clone(), result }),
+                )
             }
             LoginMsg::DeviceFlowOpenBrowser => {
                 if let Some(device) = &self.login.device {
@@ -117,27 +114,44 @@ impl App {
                 self.login.error = None;
                 Task::none()
             }
-            LoginMsg::DeviceRequested(result) => {
+            LoginMsg::DeviceRequested { client_id, result } => {
                 self.login.busy = false;
                 match result {
                     Ok(code) => {
                         let expires_at = chrono::Utc::now().timestamp() + code.expires_in as i64;
                         let interval = code.interval.max(5);
                         let uri = code.verification_uri.clone();
+                        // Remember a client ID typed on the sign-in screen once GitHub accepts it.
+                        if auth::builtin_client_id().is_empty() {
+                            let typed = self.login.client_id_input.trim().to_string();
+                            if !typed.is_empty() && self.settings.oauth_client_id != typed {
+                                self.settings.oauth_client_id = typed;
+                                self.save_settings();
+                            }
+                        }
                         self.login.device = Some(DeviceAuth {
                             device_code: code.device_code,
                             user_code: code.user_code.clone(),
                             verification_uri: code.verification_uri,
+                            client_id,
                             expires_at,
                             interval,
                         });
                         self.login.next_poll = Some(Instant::now() + Duration::from_secs(interval));
-                        self.login.status = format!("Enter code {} at {} to authorize Patchwork. Waiting for authorization…", code.user_code, uri);
-                        self.login.error = None;
+                        let copied = arboard::Clipboard::new()
+                            .and_then(|mut clipboard| clipboard.set_text(code.user_code.clone()))
+                            .is_ok();
+                        let mut status = if copied {
+                            String::new()
+                        } else {
+                            format!("Enter code {} at {} to authorize Patchwork. Waiting for authorization…", code.user_code, uri)
+                        };
                         if let Err(e) = crate::util::open_url(&uri) {
                             // Browser launch failed; the code and URL are still shown in the UI.
-                            self.login.status.push_str(&format!(" (Could not open the browser automatically: {e})"));
+                            status = format!("Could not open the browser automatically: {e}. Open {uri} and enter code {}.", code.user_code);
                         }
+                        self.login.status = status;
+                        self.login.error = None;
                     }
                     Err(e) => {
                         self.login.error = Some(e);
@@ -235,8 +249,13 @@ impl App {
             self.login.error = Some("The device code expired. Start again to get a new code.".into());
             return Task::none();
         }
-        let Some(client_id) = self.effective_client_id() else {
-            return Task::none();
+        let client_id = if device.client_id.trim().is_empty() {
+            match self.effective_client_id() {
+                Some(id) => id,
+                None => return Task::none(),
+            }
+        } else {
+            device.client_id.clone()
         };
         let code = device.device_code.clone();
         self.login.busy = true;

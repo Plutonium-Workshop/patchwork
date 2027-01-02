@@ -4,17 +4,26 @@ This guide explains how to use each screen of Patchwork. Every shortcut and menu
 
 ## 1. First start and sign-in
 
-Patchwork starts with the **Sign in** screen: a quiet full-window canvas with the Patchwork wordmark, a compact two-option method picker and no card or side panels, matching the website. It has two methods:
+Patchwork starts with the **Sign in** screen: a quiet full-window canvas with the Patchwork wordmark, a small centred form and no card or side panels, matching the website. **Sign in with GitHub** is the main action; a personal access token is the fallback.
 
 | Method | Steps |
 |---|---|
-| Personal access token (PAT) | Select **Personal access token**, paste a token, press **Sign in** (or press Enter in the token field). Patchwork checks it with `GET /user` and reads the granted scopes. Create a token at `https://github.com/settings/tokens` (link on screen). Recommended scopes: `repo read:org gist notifications workflow read:user user:email`. |
-| OAuth Device Flow | Select **OAuth device flow**, enter your own GitHub OAuth App **client ID** (Patchwork ships no client secret), press **Continue with GitHub**. Copy the shown user code with **Copy code**, open the verification page with **Open GitHub**, enter the code, then wait for Patchwork to finish sign-in automatically. **Cancel sign-in** stops polling. |
+| Sign in with GitHub (default) | Press **Sign in with GitHub**. Patchwork opens `https://github.com/login/device` in your browser, copies the short code to your clipboard and shows the code on screen. Paste the code on GitHub and approve Patchwork; Patchwork finishes sign-in automatically. **Copy code** and **Open GitHub** stay available if the browser does not open. **Cancel sign-in** stops polling. Builds without a built-in client ID show a client ID field first; Patchwork saves the typed ID after GitHub accepts it. |
+| Personal access token (PAT) | Press **Use a personal access token instead**, paste a token, press **Sign in** (or press Enter in the token field). Patchwork checks it with `GET /user` and reads the granted scopes. **Create a token on GitHub** opens the token form with the recommended scopes pre-selected: `repo read:org gist notifications workflow read:user user:email`. Press **Use GitHub sign-in instead** to go back. |
 
+- **Sign in with GitHub** uses GitHub's device flow and Patchwork's built-in OAuth App client ID (public; no client secret), so the button needs no setup. Builds without a built-in app keep the client ID field on the sign-in screen, so a wrong ID can always be corrected. Settings → Accounts → GitHub sign-in app holds an optional client ID override (open Settings after **Continue as guest** or sign-in); a saved value takes priority over the built-in app.
+- Both methods request the same permissions (`repo read:org gist notifications workflow read:user user:email`). Unlike a classic token, the GitHub button cannot drop scopes you do not want, and it does not grant `delete_repo`, `user:follow` or `admin:org`.
 - The token input is masked. The **eye** button shows or hides the text.
 - **Continue as guest** opens the app without a GitHub account. Local Git, the editor and the terminal work; GitHub screens show sign-in hints or errors. Entering guest mode opens the welcome tour first. While in guest mode, the top bar shows a **Guest** badge and a **Sign in** button, and the Dashboard shows a guest card with another **Sign in** button that returns to this screen.
 - If your saved token stops working, a banner explains it. Sign in again.
 - Tokens are stored only in **Windows Credential Manager** (service `Patchwork.GitHub`, target `account-<GitHub user id>`). The database stores account metadata only. Tokens are never written to logs, settings files or the UI.
+
+**Using your own OAuth App (optional):**
+
+1. Sign in to GitHub and open <https://github.com/settings/developers> (or the organization's **Settings → Developer settings**). Choose **OAuth Apps → New OAuth App**.
+2. Enter **Application name** `Patchwork`, **Homepage URL** `https://github.com/Plutonium-Workshop/patchwork` and **Authorization callback URL** `http://127.0.0.1`. Device Flow does not use the callback URL, but GitHub requires a value.
+3. Choose **Register application**. On the app page, tick **Enable Device Flow** and confirm.
+4. Copy the **Client ID** (public; no client secret is needed). To use your own app instead of the built-in one, put it in `BUILTIN_CLIENT_ID` in `src/auth/mod.rs`, or build with `PATCHWORK_GITHUB_CLIENT_ID=<client id>` (`PATCHWORK_GITHUB_CLIENT_ID` takes priority). You can also enter it on the sign-in screen (builds without a built-in app) or in Settings → Accounts → GitHub sign-in app.
 
 ### Accounts
 
@@ -124,7 +133,7 @@ The earlier GitHub dashboard panels (activity feed, pinned repositories, contrib
 
 ### Repository dialog (clone)
 
-The clone dialog asks for a **URL** and a **destination folder**. The folder defaults to Settings → Git → clone folder, and the dialog previews the destination path. **Clone** starts a background `git clone` and keeps the app responsive. While it runs, the dialog shows the sanitized repository URL, destination, current stage, cloned objects, received bytes, transfer percentage and progress bar with a **Cancel clone** button. Cancel stops the git process and removes an incomplete destination folder created by this clone. Errors appear in the dialog and as a toast, and the dialog stays open so you can fix the URL or folder. The dialog also offers optional clone options: **Branch** (empty uses the remote default), a shallow clone depth (for example `1` keeps only that many recent commits), and **Clone submodules**. On success Patchwork records the clone in Git command history and opens the new local repository. Use the Clone button on a repository header, the Clone button in Repositories, or the Local screen.
+The clone dialog asks for a **URL** and a **destination folder**. The folder defaults to the GitHub folder in Settings → Git (default `Documents\GitHub`), and the dialog previews the destination path. **Clone** starts a background `git clone` and keeps the app responsive. While it runs, the dialog shows the sanitized repository URL, destination, current stage, cloned objects, received bytes, transfer percentage and progress bar with a **Cancel clone** button. Cancel stops the git process and removes an incomplete destination folder created by this clone. Errors appear in the dialog and as a toast, and the dialog stays open so you can fix the URL or folder. The dialog also offers optional clone options: **Branch** (empty uses the remote default), a shallow clone depth (for example `1` keeps only that many recent commits), and **Clone submodules**. On success Patchwork records the clone in Git command history and opens the new local repository. Use the Clone button on a repository header, the Clone button in Repositories, or the Local screen.
 
 ### Remote repository screen
 
@@ -238,7 +247,7 @@ Open Activity from the **Activity** button on your Profile (or from the command 
 
 ### Start
 
-With no repository open, the Local screen offers **New repository** (initializes an empty local repository with a chosen default branch), **Add existing** (folder picker, discovers the Git root), **Clone repository**, and a list of saved repositories with **Open**, **Pin/Unpin**, **Remove**. Git repositories directly inside the clone folder (default `Documents\GitHub`, set in Settings → Git) are detected automatically and added to the list without changing the last-opened order; new ones are marked **found in your clone folder**. Recent repositories show their name and full path. If a saved folder was moved or deleted, the row shows a **Missing** badge and explains that the path is gone; **Locate…** opens a folder picker, finds the Git root and updates the saved entry, while **Remove** removes only the list entry and never touches files. Opening a repository loads its real status. On later starts, Patchwork restores the last opened repository, or the Local list when none was opened.
+With no repository open, the Local screen offers **New repository** (initializes an empty local repository with a chosen default branch), **Add existing** (folder picker, discovers the Git root), **Clone repository**, and a list of saved repositories with **Open**, **Pin/Unpin**, **Remove**. Git repositories directly inside the GitHub folder are detected automatically and added to the list without changing the last-opened order; new ones are marked **found in your GitHub folder**. The folder defaults to `Documents\GitHub`; change it in Settings → Git by typing a path or choosing **Browse**, and reset it with **Use default folder**. Recent repositories show their name and full path. If a saved folder was moved or deleted, the row shows a **Missing** badge and explains that the path is gone; **Locate…** opens a folder picker, finds the Git root and updates the saved entry, while **Remove** removes only the list entry and never touches files. Opening a repository loads its real status. On later starts, Patchwork restores the last opened repository, or the Local list when none was opened.
 
 ### Repository header
 
@@ -306,12 +315,12 @@ Open **Ports & tunnels** in the sidebar.
 | Appearance | Theme cards (Patchwork Dark, Midnight, Graphite, Patchwork Light, System) and accent swatches (Mint and four others). |
 | Layout | Sidebar visibility toggle and width stepper. |
 | Editor | Font size, tab size, word wrap, preview line numbers; all apply in the editor. |
-| Git | Default branch, pull strategy, merge method, confirm-on-discard, clone folder (**Browse**), external editor quick picks and command, saved Git identity name and email (used for commits created in Patchwork when both are set). |
+| Git | Default branch, pull strategy, merge method, confirm-on-discard, GitHub folder (editable path with **Browse** and **Use default folder**, default `Documents\GitHub`), external editor quick picks and command, saved Git identity name and email (used for commits created in Patchwork when both are set). |
 | Terminal | Shell picker (detected shells) plus resolved shell line; terminal font size (applied to the terminal canvas). |
 | Notifications | Desktop notifications toggle, notification poll interval, auto-fetch interval. |
 | Behaviour | Restore last screen; restore workspace (saved, but startup currently always restores the last active workspace and repository). |
 | Shortcuts | Per-action binding chips with **Change**, **Cancel** (while capturing), **Reset**; capture banner and error line. |
-| Accounts | Saved accounts with scopes, **Switch**, **Sign out** confirmation, account error notice, OAuth client ID. |
+| Accounts | Saved accounts with scopes, **Switch**, **Sign out** confirmation, account error notice, GitHub sign-in app (optional client ID override for the built-in OAuth App). |
 | Updates | Update repository (`owner/repo`), **Check**, **Update and restart** (downloads, installs in place, restarts), **Open release**, notes, asset check, last-checked time. Background checks run once after startup and then every 24 hours by default. |
 | About | Version, licence (AGPL-3.0), docs/source links, data folder with **Copy path** and **Open folder**, database path, HTTP cache count and **Clear cache**, live diagnostics text with **Copy**. |
 

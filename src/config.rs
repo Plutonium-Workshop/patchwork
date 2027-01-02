@@ -308,12 +308,25 @@ pub fn shortcut_description(action: &str) -> &'static str {
     }
 }
 
+/// Default GitHub folder: `<USERPROFILE>\Documents\GitHub`. Users can change the folder in
+/// Settings → Git; this value is only the default and the fallback for an empty setting.
 pub fn default_clone_dir() -> String {
     let home = std::env::var("USERPROFILE").unwrap_or_default();
     if home.is_empty() {
         "C:\\Patchwork".into()
     } else {
         format!("{home}\\Documents\\GitHub")
+    }
+}
+
+/// Normalizes a typed or pasted folder path: trims whitespace and surrounding quotes (for
+/// example from Explorer's "Copy as path") and returns `None` for an empty value.
+pub fn normalize_folder_path(input: &str) -> Option<String> {
+    let trimmed = input.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
     }
 }
 
@@ -431,6 +444,26 @@ mod tests {
         assert_eq!(back.binding("open_palette").unwrap().key, "p");
         assert_eq!(back.sidebar_width, 420.0);
         assert!(back.binding("refresh").unwrap().matches("f5", false, false, false));
+    }
+
+    #[test]
+    fn github_folder_defaults_and_custom_values_survive() {
+        let default = default_clone_dir();
+        assert!(default == "C:\\Patchwork" || default.ends_with("\\Documents\\GitHub"), "unexpected default: {default}");
+        let mut s = Settings::default();
+        assert_eq!(s.clone_dir, default);
+        s.clone_dir = r"D:\Code\GitHub".into();
+        s.validate_and_clamp();
+        assert_eq!(s.clone_dir, r"D:\Code\GitHub");
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.clone_dir, r"D:\Code\GitHub");
+        s.clone_dir = "   ".into();
+        s.validate_and_clamp();
+        assert_eq!(s.clone_dir, default);
+        assert_eq!(normalize_folder_path("  \"D:\\Code\\GitHub\"  "), Some(r"D:\Code\GitHub".to_string()));
+        assert_eq!(normalize_folder_path("  "), None);
+        assert_eq!(normalize_folder_path("\"\""), None);
     }
 
     #[test]

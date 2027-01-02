@@ -14,7 +14,36 @@ pub const ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token"
 /// OAuth scopes requested by Patchwork. `repo` covers private repositories, issues, pull
 /// requests, actions, releases, webhooks, deploy keys and secrets. `read:org` lets the app
 /// list organizations and teams. `gist` covers gists. `notifications` covers notifications.
-pub const SCOPES: &str = "repo read:org gist notifications workflow";
+/// `read:user` and `user:email` cover the full user profile. These are the same scopes the
+/// login screen recommends for a classic personal access token.
+pub const SCOPES: &str = "repo read:org gist notifications workflow read:user user:email";
+
+/// Public client ID of Patchwork's own GitHub OAuth App (with Device Flow enabled).
+///
+/// A client ID is a public identifier, not a secret, and Device Flow needs no client secret.
+/// Register the app once at <https://github.com/settings/developers>, enable **Device Flow**,
+/// and put its client ID here (or set `PATCHWORK_GITHUB_CLIENT_ID` at build time) so every
+/// user can sign in with the **Sign in with GitHub** button and no setup.
+pub const BUILTIN_CLIENT_ID: &str = "Ov23li2qL3Lnkh7e9yVa";
+
+/// Returns the built-in OAuth App client ID, or an empty string when none is configured.
+/// Setting `PATCHWORK_GITHUB_CLIENT_ID` at build time replaces `BUILTIN_CLIENT_ID`.
+pub fn builtin_client_id() -> &'static str {
+    if let Some(value) = option_env!("PATCHWORK_GITHUB_CLIENT_ID") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return value;
+        }
+    }
+    BUILTIN_CLIENT_ID.trim()
+}
+
+/// Picks the OAuth App client ID for Device Flow: a saved override in Settings first, then
+/// the built-in Patchwork app, then a client ID typed on the login screen.
+pub fn resolve_client_id<'a>(saved: &'a str, builtin: &'a str, typed: &'a str) -> Option<&'a str> {
+    [saved, builtin, typed].into_iter().map(str::trim).find(|value| !value.is_empty())
+}
+
 
 /// A secret string that never prints its value through `Debug` or `Display`.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -89,7 +118,7 @@ fn http() -> reqwest::Client {
 pub async fn request_device_code(client_id: &str, scopes: &str) -> Result<DeviceCode, String> {
     let client_id = client_id.trim();
     if client_id.is_empty() {
-        return Err("No OAuth client ID configured. Add your GitHub OAuth App client ID in Settings, or sign in with a personal access token.".into());
+        return Err("No OAuth client ID configured. Enter your GitHub OAuth App client ID on the sign-in screen, or sign in with a personal access token.".into());
     }
     let resp = http()
         .post(DEVICE_CODE_URL)
@@ -234,6 +263,22 @@ mod tests {
         let s = Secret::new("ghp_supersecretvalue");
         assert_eq!(format!("{s:?}"), "Secret([redacted])");
         assert!(!format!("{s:?}").contains("supersecret"));
+    }
+
+    #[test]
+    fn client_id_resolution_prefers_saved_then_builtin_then_typed() {
+        assert_eq!(resolve_client_id("", "", ""), None);
+        assert_eq!(resolve_client_id("  ", "  ", "  "), None);
+        assert_eq!(resolve_client_id("", "builtin-id", "typed-id"), Some("builtin-id"));
+        assert_eq!(resolve_client_id("", "", " typed-id "), Some("typed-id"));
+        assert_eq!(resolve_client_id(" saved-id ", "builtin-id", "typed-id"), Some("saved-id"));
+    }
+
+    #[test]
+    fn device_flow_scopes_match_the_recommended_token_scopes() {
+        for scope in ["repo", "read:org", "gist", "notifications", "workflow", "read:user", "user:email"] {
+            assert!(SCOPES.split(' ').any(|s| s == scope), "missing scope {scope}");
+        }
     }
 
     #[test]

@@ -99,7 +99,8 @@ pub fn discover(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Finds Git repositories directly inside `root` (for example `Documents\GitHub`) and the
+/// Finds Git repositories directly inside `root` (for example the GitHub folder, which
+/// defaults to `Documents\GitHub`) and the
 /// root itself when it is a repository. A folder counts when it contains a `.git` entry,
 /// which covers normal clones, worktrees and submodules.
 pub fn repos_in_folder(root: &Path) -> Vec<PathBuf> {

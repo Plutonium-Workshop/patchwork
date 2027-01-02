@@ -467,7 +467,16 @@ fn git_section<'a>(app: &'a App) -> El<'a> {
         .spacing(8)
         .align_y(Alignment::Center)
         .width(Length::Fill)
-        .push(container(mono_box(c, &s.clone_dir)).width(Length::Fill))
+        .push(
+            container(common::input_submit(
+                c,
+                "Path to your GitHub folder",
+                &app.settings_ui.clone_dir_input,
+                |v| smsg(SettingsMsg::CloneDirInput(v)),
+                Some(smsg(SettingsMsg::SetCloneDir(app.settings_ui.clone_dir_input.clone()))),
+            ))
+            .width(Length::Fill),
+        )
         .push(btn_icon(
             c,
             "folder-open",
@@ -475,6 +484,33 @@ fn git_section<'a>(app: &'a App) -> El<'a> {
             Some(smsg(SettingsMsg::BrowseCloneDir)),
             ButtonKind::Secondary,
         ));
+
+    let default_dir = crate::config::default_clone_dir();
+    let clone_custom = !s.clone_dir.trim().eq_ignore_ascii_case(&default_dir);
+    let clone_note: El<'a> = if clone_custom {
+        iced::widget::Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(btn_sm(
+                c,
+                "Use default folder",
+                Some(smsg(SettingsMsg::SetCloneDir(default_dir.clone()))),
+                ButtonKind::Link,
+            ))
+            .push(small(c, format!("Default: {default_dir}")))
+            .into()
+    } else {
+        small(
+            c,
+            format!("Repositories directly inside this folder are added to Local. Default: {default_dir}"),
+        )
+        .into()
+    };
+    let folder_missing = !std::path::Path::new(s.clone_dir.trim()).is_dir();
+    let mut clone_rows: Vec<El<'a>> = vec![clone_row.into(), clone_note];
+    if folder_missing {
+        clone_rows.push(small(c, "This folder does not exist yet.").into());
+    }
 
     // External editor: detected commands plus a single-word command field.
     let mut ed_row = iced::widget::Row::new().spacing(6).align_y(Alignment::Center);
@@ -583,9 +619,9 @@ fn git_section<'a>(app: &'a App) -> El<'a> {
         ),
         panel(
             c,
-            "Clone destination",
-            Some("Parent folder suggested when you clone a GitHub repository."),
-            vec![clone_row.into()],
+            "GitHub folder",
+            Some("Folder Patchwork scans for Git repositories and suggests when you clone. Defaults to Documents\\GitHub in your user profile; type a path or choose Browse."),
+            clone_rows,
         ),
         panel(
             c,
@@ -942,7 +978,7 @@ fn accounts_section<'a>(app: &'a App) -> El<'a> {
             c,
             "user",
             "No GitHub accounts saved",
-            "Sign in with a personal access token or GitHub OAuth from the login screen. Saved accounts appear here for quick switching.",
+            "Sign in with GitHub or a personal access token from the login screen. Saved accounts appear here for quick switching.",
         ));
     } else {
         blocks.push(list.into());
@@ -958,15 +994,21 @@ fn accounts_section<'a>(app: &'a App) -> El<'a> {
         blocks,
     );
 
+    let builtin = crate::auth::builtin_client_id();
+    let oauth_hint = if builtin.is_empty() {
+        "Paste the Client ID of an OAuth App with Device Flow enabled. The sign-in screen saves it after GitHub accepts it."
+    } else {
+        "Leave this empty to use Patchwork's built-in GitHub sign-in app. Set a client ID only to use your own OAuth App instead."
+    };
     let oauth_panel = panel(
         c,
-        "GitHub OAuth app",
-        Some("Client ID of a GitHub OAuth App with Device Flow enabled. This is a public identifier, not a secret. The login screen uses it for \"Sign in with GitHub\"."),
+        "GitHub sign-in app",
+        Some("Patchwork signs in with GitHub's device flow. The client ID is a public identifier, not a secret; Device Flow needs no client secret."),
         vec![
             El::from(
                 container(common::input(
                     c,
-                    "Iv1.0123456789abcdef",
+                    "Client ID override (optional)",
                     &app.settings.oauth_client_id,
                     |v| smsg(SettingsMsg::SetOauthClientId(v)),
                 ))
@@ -981,7 +1023,7 @@ fn accounts_section<'a>(app: &'a App) -> El<'a> {
                     Some(Message::OpenUrl("https://github.com/settings/developers".into())),
                     ButtonKind::Link,
                 ))
-                .push(small(c, "Create an OAuth App, enable Device Flow, and paste its Client ID above."))
+                .push(small(c, oauth_hint))
                 .into(),
         ],
     );

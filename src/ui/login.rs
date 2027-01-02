@@ -1,4 +1,4 @@
-//! Sign-in screen: personal access token, OAuth device flow and saved accounts.
+//! Sign-in screen: Sign in with GitHub button, personal access token fallback and saved accounts.
 //!
 //! The layout follows the Patchwork website: a quiet full-window canvas, the brand
 //! wordmark by itself, and a small centred form with mint (accent) actions.
@@ -33,22 +33,23 @@ pub fn view(app: &App) -> El<'_> {
         col = col.push(Space::new(Length::Shrink, Length::Fixed(14.0)));
     }
 
-    col = col.push(method_switch(c, l.method));
-    col = col.push(Space::new(Length::Shrink, Length::Fixed(18.0)));
-
     if l.method == LoginMethod::Token {
         col = col.push(token_panel(app));
     } else {
         col = col.push(oauth_panel(app));
     }
 
-    if l.busy || !l.status.is_empty() {
+    // While a device code is shown, polls run in the background: do not flash "Working…"
+    // on every poll. Show the row for other progress text or actions only.
+    let show_busy = l.busy && l.device.is_none();
+    if show_busy || !l.status.is_empty() {
         col = col.push(Space::new(Length::Shrink, Length::Fixed(12.0)));
         let label = if l.status.is_empty() { "Working…".to_string() } else { l.status.clone() };
+        let spinning = show_busy && l.status.is_empty();
         let row = Row::new()
             .spacing(7)
             .align_y(Alignment::Center)
-            .push(icons::icon(if l.busy { "refresh" } else { "info" }, 14.0, if l.busy { c.accent } else { c.text_muted }))
+            .push(icons::icon(if spinning { "refresh" } else { "info" }, 14.0, if spinning { c.accent } else { c.text_muted }))
             .push(text(label).size(12.5).color(c.text_secondary));
         col = col.push(center_row(row.into()));
     }
@@ -135,55 +136,6 @@ fn divider<'a>(c: &Colors) -> El<'a> {
 }
 
 // ---------- Controls ----------
-
-fn method_switch<'a>(c: &Colors, method: LoginMethod) -> El<'a> {
-    let cc = *c;
-    let token = method == LoginMethod::Token;
-    container(
-        Row::new()
-            .spacing(2)
-            .width(Length::Fill)
-            .push(method_segment(c, "Personal access token", token, Message::Login(LoginMsg::SetMethod(LoginMethod::Token))))
-            .push(method_segment(c, "OAuth device flow", !token, Message::Login(LoginMsg::SetMethod(LoginMethod::OAuth)))),
-    )
-    .width(Length::Fill)
-    .padding(4)
-    .style(move |_t| container::Style {
-        background: Some(Background::Color(cc.input_bg)),
-        border: Border { color: cc.border, width: 1.0, radius: 20.0.into() },
-        ..container::Style::default()
-    })
-    .into()
-}
-
-fn method_segment<'a>(c: &Colors, label: &str, active: bool, msg: Message) -> El<'a> {
-    let cc = *c;
-    button(
-        container(text(label.to_string()).size(12.5).color(if active { cc.text } else { cc.text_secondary }).font(SEMIBOLD))
-            .width(Length::Fill)
-            .align_x(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([8, 10])
-    .style(move |_t, status| {
-        let hovered = matches!(status, button::Status::Hovered);
-        let bg = if active {
-            Some(if hovered { Color { a: 0.24, ..cc.accent } } else { cc.accent_soft })
-        } else if hovered {
-            Some(cc.hover)
-        } else {
-            None
-        };
-        button::Style {
-            background: bg.map(Background::Color),
-            text_color: if active { cc.accent } else { cc.text_secondary },
-            border: Border { radius: 16.0.into(), ..Border::default() },
-            shadow: Shadow::default(),
-        }
-    })
-    .on_press(msg)
-    .into()
-}
 
 fn login_input<'a>(
     c: &Colors,
@@ -346,10 +298,19 @@ fn notice_box<'a>(app: &'a App, msg: &str, dismiss: Option<Message>) -> El<'a> {
         .into()
 }
 
+/// Scopes shown to the user, in the same order Device Flow requests them.
+fn scope_list() -> String {
+    crate::auth::SCOPES.split_whitespace().collect::<Vec<_>>().join(", ")
+}
+
 fn token_panel<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
     let l = &app.login;
     let cc = *c;
+    let token_url = format!(
+        "https://github.com/settings/tokens/new?scopes={}&description=Patchwork",
+        crate::auth::SCOPES.replace(' ', ",")
+    );
     let can_submit = !l.busy && !l.token_input.trim().is_empty();
     let on_submit = if can_submit { Some(Message::Login(LoginMsg::SubmitToken)) } else { None };
     let field = login_input(
@@ -375,6 +336,13 @@ fn token_panel<'a>(app: &'a App) -> El<'a> {
         .spacing(0)
         .width(Length::Fill)
         .align_x(Alignment::Center)
+        .push(centered(
+            "Paste a GitHub personal access token. It needs the same permissions as GitHub sign-in.",
+            12.0,
+            c.text_secondary,
+            Font::DEFAULT,
+        ))
+        .push(Space::new(Length::Shrink, Length::Fixed(12.0)))
         .push(field_row)
         .push(Space::new(Length::Shrink, Length::Fixed(10.0)))
         .push(primary_button(
@@ -388,17 +356,28 @@ fn token_panel<'a>(app: &'a App) -> El<'a> {
             c,
             "Create a token on GitHub",
             Some("external"),
-            Message::OpenUrl("https://github.com/settings/tokens".into()),
+            Message::OpenUrl(token_url),
         )))
-        .push(Space::new(Length::Shrink, Length::Fixed(16.0)))
+        .push(Space::new(Length::Shrink, Length::Fixed(14.0)))
         .push(centered(
-            "Classic tokens need the repo, read:org, gist, notifications, workflow, read:user and user:email scopes. Fine-grained tokens use the permissions you grant them.",
+            format!(
+                "The link pre-selects those scopes. Classic tokens need {}. Fine-grained tokens use the permissions you grant them.",
+                scope_list()
+            ),
             11.5,
             c.text_muted,
             Font::DEFAULT,
         ))
         .push(Space::new(Length::Shrink, Length::Fixed(8.0)))
         .push(centered("Stored only in Windows Credential Manager.", 11.5, c.text_muted, Font::DEFAULT))
+        .push(Space::new(Length::Shrink, Length::Fixed(16.0)))
+        .push(divider(c))
+        .push(Space::new(Length::Shrink, Length::Fixed(12.0)))
+        .push(center_row(quiet_action(
+            c,
+            "Use GitHub sign-in instead",
+            Message::Login(LoginMsg::SetMethod(LoginMethod::OAuth)),
+        )))
         .into()
 }
 
@@ -407,25 +386,7 @@ fn oauth_panel<'a>(app: &'a App) -> El<'a> {
     let l = &app.login;
     let mut col = Column::new().spacing(0).width(Length::Fill).align_x(Alignment::Center);
 
-    col = col.push(centered(
-        "Sign in with GitHub's device flow using your own OAuth App Client ID. Patchwork ships no client secret.",
-        12.0,
-        c.text_secondary,
-        Font::DEFAULT,
-    ));
-    col = col.push(Space::new(Length::Shrink, Length::Fixed(14.0)));
-    let can_start = !l.busy && !l.client_id_input.trim().is_empty();
-    col = col.push(login_input(
-        c,
-        "OAuth App Client ID",
-        &l.client_id_input,
-        false,
-        |v| Message::Login(LoginMsg::ClientIdInput(v)),
-        if can_start { Some(Message::Login(LoginMsg::StartDeviceFlow)) } else { None },
-    ));
-
     if let Some(device) = &l.device {
-        col = col.push(Space::new(Length::Shrink, Length::Fixed(10.0)));
         let cc = *c;
         let code_box = container(
             Column::new()
@@ -453,7 +414,7 @@ fn oauth_panel<'a>(app: &'a App) -> El<'a> {
                 )
                 .push(centered(
                     format!(
-                        "Waiting for authorization at {} — the code expires at {}. Patchwork polls automatically.",
+                        "Waiting for approval at {} — the code expires at {}. Patchwork polls automatically.",
                         device.verification_uri,
                         util::format_timestamp_time(device.expires_at)
                     ),
@@ -476,13 +437,48 @@ fn oauth_panel<'a>(app: &'a App) -> El<'a> {
             "Cancel sign-in",
             Message::Login(LoginMsg::DeviceFlowCancel),
         )));
+        return col.into();
+    }
+
+    // With a built-in OAuth App the button is the whole flow. Without one, keep the client
+    // ID field on screen so a mistyped or invalid ID can always be corrected.
+    if !crate::auth::builtin_client_id().is_empty() {
+        col = col.push(primary_button(
+            c,
+            "Sign in with GitHub",
+            Some("github"),
+            if l.busy { None } else { Some(Message::Login(LoginMsg::StartDeviceFlow)) },
+        ));
+        col = col.push(Space::new(Length::Shrink, Length::Fixed(10.0)));
+        col = col.push(centered(
+            "Opens GitHub in your browser. Approve Patchwork there and you are signed in. No token to paste.",
+            12.0,
+            c.text_secondary,
+            Font::DEFAULT,
+        ));
     } else {
+        col = col.push(centered(
+            "Enter your GitHub OAuth App client ID (Device Flow enabled) to sign in with GitHub. Patchwork saves it after GitHub accepts it.",
+            12.0,
+            c.text_secondary,
+            Font::DEFAULT,
+        ));
+        col = col.push(Space::new(Length::Shrink, Length::Fixed(14.0)));
+        let can_start = !l.busy && !l.client_id_input.trim().is_empty();
+        col = col.push(login_input(
+            c,
+            "OAuth App Client ID",
+            &l.client_id_input,
+            false,
+            |v| Message::Login(LoginMsg::ClientIdInput(v)),
+            if can_start { Some(Message::Login(LoginMsg::StartDeviceFlow)) } else { None },
+        ));
         col = col.push(Space::new(Length::Shrink, Length::Fixed(10.0)));
         col = col.push(primary_button(
             c,
-            "Continue with GitHub",
-            Some("login"),
-            if l.busy { None } else { Some(Message::Login(LoginMsg::StartDeviceFlow)) },
+            "Sign in with GitHub",
+            Some("github"),
+            if can_start { Some(Message::Login(LoginMsg::StartDeviceFlow)) } else { None },
         ));
         col = col.push(Space::new(Length::Shrink, Length::Fixed(8.0)));
         col = col.push(center_row(link_action(
@@ -491,14 +487,23 @@ fn oauth_panel<'a>(app: &'a App) -> El<'a> {
             Some("external"),
             Message::OpenUrl("https://github.com/settings/developers".into()),
         )));
-        col = col.push(Space::new(Length::Shrink, Length::Fixed(14.0)));
-        col = col.push(centered(
-            "Your Client ID is saved in your settings. Tokens are stored only in Windows Credential Manager.",
-            11.5,
-            c.text_muted,
-            Font::DEFAULT,
-        ));
     }
+
+    col = col.push(Space::new(Length::Shrink, Length::Fixed(12.0)));
+    col = col.push(centered(
+        format!("Uses the same permissions as the recommended token: {}.", scope_list()),
+        11.5,
+        c.text_muted,
+        Font::DEFAULT,
+    ));
+    col = col.push(Space::new(Length::Shrink, Length::Fixed(18.0)));
+    col = col.push(divider(c));
+    col = col.push(Space::new(Length::Shrink, Length::Fixed(12.0)));
+    col = col.push(center_row(quiet_action(
+        c,
+        "Use a personal access token instead",
+        Message::Login(LoginMsg::SetMethod(LoginMethod::Token)),
+    )));
     col.into()
 }
 

@@ -183,6 +183,7 @@ impl App {
         };
 
         let login = LoginUi { client_id_input: settings.oauth_client_id.clone(), ..Default::default() };
+        let settings_ui = SettingsUiState { clone_dir_input: settings.clone_dir.clone(), ..Default::default() };
         let recent = db.recent_list(12);
         let mut terminal_ui = TerminalUiState::default();
         if let Some(local) = &last_local {
@@ -250,7 +251,7 @@ impl App {
             terminal_ui,
             terminals: TerminalManager::default(),
             editor: EditorState::default(),
-            settings_ui: SettingsUiState::default(),
+            settings_ui,
             ports,
             ports_ui,
             clone_ui: CloneUiState::default(),

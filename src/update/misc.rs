@@ -1996,12 +1996,29 @@ impl App {
     // Settings
     // =====================================================================
 
+    /// Applies a new GitHub folder. The Templates parent folder follows it while it is
+    /// empty or still used the old folder, so a custom Templates destination is kept.
+    fn apply_github_folder(&mut self, path: String) {
+        if self.settings.clone_dir == path {
+            return;
+        }
+        let previous = self.settings.clone_dir.clone();
+        if self.templates.local_dest.trim().is_empty() || self.templates.local_dest == previous {
+            self.templates.local_dest = path.clone();
+        }
+        self.settings.clone_dir = path;
+        self.save_settings();
+    }
+
     pub(crate) fn update_settings(&mut self, msg: SettingsMsg) -> Task<Message> {
         match msg {
             SettingsMsg::SetSection(s) => {
                 self.settings_ui.section = s;
                 self.settings_ui.capture_action = None;
                 self.settings_ui.capture_error = None;
+                if matches!(s, SettingsSection::Git) {
+                    self.settings_ui.clone_dir_input = self.settings.clone_dir.clone();
+                }
                 Task::none()
             }
             SettingsMsg::SetTheme(t) => {
@@ -2068,10 +2085,19 @@ impl App {
                 self.save_settings();
                 Task::none()
             }
+            SettingsMsg::CloneDirInput(v) => {
+                // Keep typing in a draft so the field can be cleared; save every non-empty path.
+                self.settings_ui.clone_dir_input = v;
+                if let Some(path) = crate::config::normalize_folder_path(&self.settings_ui.clone_dir_input) {
+                    self.apply_github_folder(path);
+                }
+                Task::none()
+            }
             SettingsMsg::SetCloneDir(s) => {
-                if !s.trim().is_empty() {
-                    self.settings.clone_dir = s.trim().to_string();
-                    self.save_settings();
+                // Enter, Browse and Use default folder commit the value.
+                if let Some(path) = crate::config::normalize_folder_path(&s) {
+                    self.apply_github_folder(path.clone());
+                    self.settings_ui.clone_dir_input = path;
                 }
                 Task::none()
             }
@@ -2079,7 +2105,7 @@ impl App {
                 let start = self.settings.clone_dir.clone();
                 Task::perform(
                     crate::update::run_blocking(move || {
-                        let mut d = rfd::FileDialog::new().set_title("Default clone folder");
+                        let mut d = rfd::FileDialog::new().set_title("GitHub folder");
                         if std::path::Path::new(&start).is_dir() {
                             d = d.set_directory(&start);
                         }
