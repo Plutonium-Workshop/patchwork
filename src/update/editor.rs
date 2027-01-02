@@ -64,14 +64,55 @@ impl App {
         Task::none()
     }
 
+    fn recompute_terminal_search(&mut self) {
+        let Some(id) = self.terminal_ui.active else {
+            self.terminal_ui.search_results.clear();
+            self.terminal_ui.search_index = 0;
+            return;
+        };
+        let lines = self.terminals.get(id).map(|s| s.all_lines()).unwrap_or_default();
+        self.terminal_ui.search_results = crate::terminal::search_lines(&lines, &self.terminal_ui.search_query, 120);
+        self.terminal_ui.search_index = 0;
+    }
+
+    /// Copies the selected visible terminal rows to the clipboard. Returns false when nothing is selected.
+    pub(crate) fn copy_terminal_selection(&mut self, session_id: u64) -> bool {
+        let Some((a, b)) = self.terminal_ui.selection else {
+            return false;
+        };
+        let Some(session) = self.terminals.get(session_id) else {
+            return false;
+        };
+        let rows: Vec<String> = session.with_screen(|sc| {
+            let (_, cols) = sc.size();
+            sc.rows(0, cols).collect()
+        });
+        let text = crate::terminal::selection_text_from_rows(&rows, a, b);
+        if text.trim().is_empty() {
+            self.toast(BadgeKind::Info, "The selected terminal rows are empty.");
+            return true;
+        }
+        match arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text)) {
+            Ok(()) => self.toast_success("Copied selected terminal text."),
+            Err(e) => self.toast_error(format!("Could not copy terminal text: {e}")),
+        }
+        true
+    }
+
     pub(crate) fn update_terminal_ui(&mut self, msg: TerminalMsg) -> Task<Message> {
         match msg {
             TerminalMsg::New | TerminalMsg::NewInCwd => self.open_terminal(None),
             TerminalMsg::NewWithShell(shell) => self.open_terminal(Some(&shell)),
             TerminalMsg::Select(id) | TerminalMsg::Focus(id) => {
                 if self.terminals.get(id).is_some() {
+                    if self.terminal_ui.active != Some(id) {
+                        self.terminal_ui.selection = None;
+                    }
                     self.terminal_ui.active = Some(id);
                     self.terminal_ui.focused = true;
+                    if self.terminal_ui.search_open {
+                        self.recompute_terminal_search();
+                    }
                 }
                 Task::none()
             }
@@ -83,8 +124,12 @@ impl App {
                 self.terminals.close(id);
                 if self.terminal_ui.active == Some(id) {
                     self.terminal_ui.active = self.terminals.sessions.last().map(|s| s.id);
+                    self.terminal_ui.selection = None;
                 }
                 self.terminal_ui.show_shells = false;
+                if self.terminal_ui.search_open {
+                    self.recompute_terminal_search();
+                }
                 Task::none()
             }
             TerminalMsg::Exited(id) => self.handle_term_event(TermEvent::Exited(id)),
@@ -94,6 +139,67 @@ impl App {
             }
             TerminalMsg::ToggleShellMenu => {
                 self.terminal_ui.show_shells = !self.terminal_ui.show_shells;
+                Task::none()
+            }
+            TerminalMsg::ToggleSearch => {
+                self.terminal_ui.search_open = !self.terminal_ui.search_open;
+                if self.terminal_ui.search_open {
+                    self.terminal_ui.focused = false;
+                    self.recompute_terminal_search();
+                }
+                Task::none()
+            }
+            TerminalMsg::SearchQuery(v) => {
+                self.terminal_ui.search_query = v;
+                self.recompute_terminal_search();
+                Task::none()
+            }
+            TerminalMsg::SearchNext => {
+                let len = self.terminal_ui.search_results.len();
+                if len > 0 {
+                    self.terminal_ui.search_index = (self.terminal_ui.search_index + 1) % len;
+                }
+                Task::none()
+            }
+            TerminalMsg::SearchPrev => {
+                let len = self.terminal_ui.search_results.len();
+                if len > 0 {
+                    self.terminal_ui.search_index = (self.terminal_ui.search_index + len - 1) % len;
+                }
+                Task::none()
+            }
+            TerminalMsg::CloseSearch => {
+                self.terminal_ui.search_open = false;
+                self.terminal_ui.search_query.clear();
+                self.terminal_ui.search_results.clear();
+                self.terminal_ui.search_index = 0;
+                Task::none()
+            }
+            TerminalMsg::SelectRow { session, row } => {
+                if self.terminals.get(session).is_some() {
+                    self.terminal_ui.active = Some(session);
+                    self.terminal_ui.focused = true;
+                    self.terminal_ui.selection = match self.terminal_ui.selection {
+                        None => Some((row, row)),
+                        Some((a, b)) if a == b && a == row => None,
+                        Some((a, b)) if a == b => Some((a.min(row), a.max(row))),
+                        Some(_) => Some((row, row)),
+                    };
+                }
+                Task::none()
+            }
+            TerminalMsg::ClearSelection => {
+                self.terminal_ui.selection = None;
+                Task::none()
+            }
+            TerminalMsg::CopySelection => {
+                let Some(id) = self.terminal_ui.active else {
+                    self.toast(BadgeKind::Info, "No terminal session is active.");
+                    return Task::none();
+                };
+                if !self.copy_terminal_selection(id) {
+                    self.toast(BadgeKind::Info, "Click a terminal row, then another row to select lines before copying.");
+                }
                 Task::none()
             }
         }
@@ -176,9 +282,22 @@ impl App {
     pub(crate) fn update_editor(&mut self, msg: EditorMsg) -> Task<Message> {
         match msg {
             EditorMsg::Action(id, action) => {
+                let tab_size = self.settings.editor_tab_size.clamp(1, 8);
+                let is_tab = matches!(
+                    &action,
+                    iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('\t'))
+                );
                 if let Some(file) = self.editor.files.iter_mut().find(|f| f.id == id) {
                     if !file.loading {
-                        let _ = file.content.perform(action);
+                        if is_tab {
+                            for _ in 0..tab_size {
+                                let _ = file
+                                    .content
+                                    .perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(' ')));
+                            }
+                        } else {
+                            let _ = file.content.perform(action);
+                        }
                     }
                 }
                 if self.editor.active == Some(id) {
@@ -303,25 +422,35 @@ impl App {
                     self.toast(BadgeKind::Info, "No unsaved changes.");
                     return Task::none();
                 }
+                let id = file.id;
                 let text = file.content.text();
                 let local_path = file.path.clone();
                 let remote_target = file.remote.clone();
                 self.editor.saving = true;
+                self.editor.pending_saves = 1;
                 if let Some(path) = local_path {
                     let p2 = path.clone();
                     let t2 = text.clone();
+                    let saved = text.clone();
                     Task::perform(
                         crate::update::run_blocking(move || std::fs::write(&p2, t2.as_bytes()).map_err(|e| format!("{e}"))),
-                        move |r| Message::Editor(EditorMsg::LocalSaved { path: path.clone(), result: r.and_then(|x| x).map(|_| "Saved.".to_string()) }),
+                        move |r| Message::Editor(EditorMsg::LocalSaved {
+                            id,
+                            path: path.clone(),
+                            text: saved.clone(),
+                            result: r.and_then(|x| x).map(|_| "Saved.".to_string()),
+                        }),
                     )
                 } else if let Some(target) = remote_target {
                     let Some(gh) = self.api_client() else {
                         self.editor.saving = false;
+                        self.editor.pending_saves = 0;
                         self.toast(BadgeKind::Warning, "Sign in to save files to GitHub.");
                         return Task::none();
                     };
                     let message = format!("Update {} from Patchwork", target.path);
                     let p = target.path.clone();
+                    let saved = text.clone();
                     Task::perform(
                         async move {
                             let v = gh
@@ -331,19 +460,26 @@ impl App {
                             let sha = v.get("content").and_then(|c| c.get("sha")).and_then(|s| s.as_str()).unwrap_or("").to_string();
                             Ok::<String, String>(sha)
                         },
-                        move |r| Message::Editor(EditorMsg::RemoteSaved { path: p.clone(), result: r }),
+                        move |r| Message::Editor(EditorMsg::RemoteSaved {
+                            id,
+                            path: p.clone(),
+                            text: saved.clone(),
+                            result: r,
+                        }),
                     )
                 } else {
                     self.editor.saving = false;
+                    self.editor.pending_saves = 0;
                     Task::none()
                 }
             }
-            EditorMsg::LocalSaved { path, result } => {
-                self.editor.saving = false;
+            EditorMsg::LocalSaved { id, path, text, result } => {
+                self.editor.pending_saves = self.editor.pending_saves.saturating_sub(1);
+                self.editor.saving = self.editor.pending_saves > 0;
                 match result {
                     Ok(_) => {
-                        if let Some(file) = self.editor.files.iter_mut().find(|f| f.path.as_deref() == Some(path.as_path())) {
-                            file.saved_text = file.content.text();
+                        if let Some(file) = self.editor.files.iter_mut().find(|f| f.id == id) {
+                            file.saved_text = text;
                             file.error = None;
                         }
                         self.editor.status = Some((format!("Saved {}", path.display()), Instant::now()));
@@ -356,12 +492,13 @@ impl App {
                 }
                 Task::none()
             }
-            EditorMsg::RemoteSaved { path, result } => {
-                self.editor.saving = false;
+            EditorMsg::RemoteSaved { id, path, text, result } => {
+                self.editor.pending_saves = self.editor.pending_saves.saturating_sub(1);
+                self.editor.saving = self.editor.pending_saves > 0;
                 match result {
                     Ok(sha) => {
-                        if let Some(file) = self.editor.files.iter_mut().find(|f| f.remote.as_ref().map(|t| t.path == path).unwrap_or(false)) {
-                            file.saved_text = file.content.text();
+                        if let Some(file) = self.editor.files.iter_mut().find(|f| f.id == id) {
+                            file.saved_text = text;
                             file.error = None;
                             if let Some(t) = file.remote.as_mut() {
                                 if !sha.is_empty() {
@@ -379,11 +516,137 @@ impl App {
                 }
                 Task::none()
             }
+            EditorMsg::SaveAll => {
+                if self.editor.saving {
+                    return Task::none();
+                }
+                let dirty: Vec<(u64, String, Option<PathBuf>, Option<RemoteTarget>)> = self
+                    .editor
+                    .files
+                    .iter()
+                    .filter(|f| f.is_dirty() && !f.loading)
+                    .map(|f| (f.id, f.content.text(), f.path.clone(), f.remote.clone()))
+                    .collect();
+                if dirty.is_empty() {
+                    self.toast(BadgeKind::Info, "No unsaved changes.");
+                    return Task::none();
+                }
+                let gh = self.api_client();
+                let mut tasks: Vec<Task<Message>> = Vec::new();
+                for (id, text, path, remote) in dirty {
+                    if let Some(path) = path {
+                        let p2 = path.clone();
+                        let t2 = text.clone();
+                        let saved = text.clone();
+                        tasks.push(Task::perform(
+                            crate::update::run_blocking(move || std::fs::write(&p2, t2.as_bytes()).map_err(|e| format!("{e}"))),
+                            move |r| {
+                                Message::Editor(EditorMsg::LocalSaved {
+                                    id,
+                                    path: path.clone(),
+                                    text: saved.clone(),
+                                    result: r.and_then(|x| x).map(|_| "Saved.".to_string()),
+                                })
+                            },
+                        ));
+                    } else if let Some(target) = remote {
+                        let Some(client) = gh.clone() else {
+                            self.toast(BadgeKind::Warning, "Sign in to save GitHub files.");
+                            continue;
+                        };
+                        let message = format!("Update {} from Patchwork", target.path);
+                        let p = target.path.clone();
+                        let saved = text.clone();
+                        tasks.push(Task::perform(
+                            async move {
+                                let v = client
+                                    .put_file(&target.owner, &target.repo, &target.path, &message, text.as_bytes(), Some(&target.sha), Some(&target.branch))
+                                    .await
+                                    .map_err(|e| e.user_message())?;
+                                Ok::<String, String>(
+                                    v.get("content").and_then(|c| c.get("sha")).and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                                )
+                            },
+                            move |r| Message::Editor(EditorMsg::RemoteSaved {
+                                id,
+                                path: p.clone(),
+                                text: saved.clone(),
+                                result: r,
+                            }),
+                        ));
+                    }
+                }
+                if tasks.is_empty() {
+                    Task::none()
+                } else {
+                    self.editor.pending_saves = tasks.len();
+                    self.editor.saving = true;
+                    Task::batch(tasks)
+                }
+            }
+            EditorMsg::InsertTab => {
+                let tab_size = self.settings.editor_tab_size.clamp(1, 8);
+                if let Some(file) = self.editor.active_file_mut() {
+                    if !file.loading {
+                        for _ in 0..tab_size {
+                            let _ = file
+                                .content
+                                .perform(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(' ')));
+                        }
+                    }
+                }
+                self.recompute_find();
+                Task::none()
+            }
+            EditorMsg::ToggleMarkdownPreview => {
+                self.editor.markdown_preview = !self.editor.markdown_preview;
+                Task::none()
+            }
+            EditorMsg::ToggleGoto => {
+                self.editor.goto_open = !self.editor.goto_open;
+                if self.editor.goto_open {
+                    self.editor.find_open = false;
+                    self.editor.goto_line.clear();
+                }
+                Task::none()
+            }
+            EditorMsg::GotoLine(v) => {
+                self.editor.goto_line = v.chars().filter(|c| c.is_ascii_digit()).collect();
+                Task::none()
+            }
+            EditorMsg::GotoLineSubmit => {
+                let raw = self.editor.goto_line.trim().to_string();
+                let Some(target) = raw.parse::<usize>().ok() else {
+                    self.toast(BadgeKind::Warning, "Enter a valid line number.");
+                    return Task::none();
+                };
+                if let Some(file) = self.editor.active_file_mut() {
+                    let line_count = file.content.line_count().max(1);
+                    let line = target.clamp(1, line_count);
+                    use iced::widget::text_editor::{Action, Motion};
+                    file.content.perform(Action::Move(Motion::DocumentStart));
+                    for _ in 1..line {
+                        file.content.perform(Action::Move(Motion::Down));
+                    }
+                    file.content.perform(Action::Move(Motion::Home));
+                    self.editor.status = Some((format!("Moved cursor to line {line} of {line_count}"), Instant::now()));
+                    self.editor.goto_open = false;
+                    self.editor.goto_line.clear();
+                    self.recompute_find();
+                }
+                Task::none()
+            }
+            EditorMsg::CloseGoto => {
+                self.editor.goto_open = false;
+                self.editor.goto_line.clear();
+                Task::none()
+            }
             EditorMsg::ToggleFind => {
                 self.editor.find_open = !self.editor.find_open;
                 if !self.editor.find_open {
                     self.editor.find_matches.clear();
                 } else {
+                    self.editor.goto_open = false;
                     self.recompute_find();
                 }
                 Task::none()

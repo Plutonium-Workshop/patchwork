@@ -193,6 +193,20 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
+/// Environment overrides for a single Git command so the saved Patchwork identity applies to
+/// commits created by merges, rebases, cherry-picks and reverts without changing Git config.
+fn identity_envs<'a>(identity: Option<(&'a str, &'a str)>) -> Vec<(&'static str, &'a str)> {
+    match identity {
+        Some((name, email)) => vec![
+            ("GIT_AUTHOR_NAME", name),
+            ("GIT_AUTHOR_EMAIL", email),
+            ("GIT_COMMITTER_NAME", name),
+            ("GIT_COMMITTER_EMAIL", email),
+        ],
+        None => Vec::new(),
+    }
+}
+
 impl Git {
     pub fn new(root: impl Into<PathBuf>) -> Git {
         Git { root: root.into() }
@@ -206,8 +220,15 @@ impl Git {
     }
 
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
-        let out = self
-            .base_cmd(args)
+        self.run_env(args, &[])
+    }
+
+    fn run_env(&self, args: &[&str], envs: &[(&str, &str)]) -> Result<Vec<u8>, GitError> {
+        let mut cmd = self.base_cmd(args);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        let out = cmd
             .output()
             .map_err(|e| GitError::new(format!("Could not run git: {e}")))?;
         if !out.status.success() {
@@ -221,9 +242,16 @@ impl Git {
     }
 
     fn run_stdin(&self, args: &[&str], stdin: &[u8]) -> Result<Vec<u8>, GitError> {
+        self.run_stdin_env(args, stdin, &[])
+    }
+
+    fn run_stdin_env(&self, args: &[&str], stdin: &[u8], envs: &[(&str, &str)]) -> Result<Vec<u8>, GitError> {
         use std::io::Write;
-        let mut child = self
-            .base_cmd(args)
+        let mut cmd = self.base_cmd(args);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -241,7 +269,15 @@ impl Git {
 
     /// Runs a git command and returns (success, stdout+stderr) without treating failure as an error.
     fn try_run(&self, args: &[&str]) -> (bool, String) {
-        match self.base_cmd(args).output() {
+        self.try_run_env(args, &[])
+    }
+
+    fn try_run_env(&self, args: &[&str], envs: &[(&str, &str)]) -> (bool, String) {
+        let mut cmd = self.base_cmd(args);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        match cmd.output() {
             Ok(out) => {
                 let ok = out.status.success();
                 let mut text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -405,6 +441,18 @@ impl Git {
 
     /// Creates a commit (or amends HEAD). Returns the new commit SHA.
     pub fn commit(&self, summary: &str, description: &str, amend: bool) -> Result<String, GitError> {
+        self.commit_with_identity(summary, description, amend, None)
+    }
+
+    /// Creates a commit with optional saved Patchwork author/committer identity. The identity
+    /// applies only to this command, so repository and global Git configuration stay untouched.
+    pub fn commit_with_identity(
+        &self,
+        summary: &str,
+        description: &str,
+        amend: bool,
+        identity: Option<(&str, &str)>,
+    ) -> Result<String, GitError> {
         let summary = summary.trim();
         if summary.is_empty() {
             return Err(GitError::new("A commit summary is required."));
@@ -420,8 +468,23 @@ impl Git {
         if amend {
             args.push("--amend");
         }
-        self.run_stdin(&args, message.as_bytes())?;
+        let envs = identity_envs(identity);
+        self.run_stdin_env(&args, message.as_bytes(), &envs)?;
         self.rev_parse("HEAD").ok_or_else(|| GitError::new("Commit succeeded but HEAD could not be read."))
+    }
+
+    /// Undoes the last commit while keeping all its changes staged in the index.
+    pub fn undo_last_commit(&self) -> Result<String, GitError> {
+        let head = self
+            .rev_parse("HEAD")
+            .ok_or_else(|| GitError::new("There is no commit to undo yet."))?;
+        if self.rev_parse("HEAD~1").is_some() {
+            self.run(&["reset", "--soft", "HEAD~1"])?;
+        } else {
+            // Unborn branch: delete the branch ref but keep the index and worktree contents.
+            self.run(&["update-ref", "-d", "HEAD"])?;
+        }
+        Ok(format!("Undid commit {}. Its changes are staged.", &head[..head.len().min(7)]))
     }
 
     // ---------- Diffs ----------
@@ -690,7 +753,11 @@ impl Git {
     }
 
     fn sync_outcome(&self, args: &[&str]) -> SyncOutcome {
-        let (ok, text) = self.try_run(args);
+        self.sync_outcome_env(args, &[])
+    }
+
+    fn sync_outcome_env(&self, args: &[&str], envs: &[(&str, &str)]) -> SyncOutcome {
+        let (ok, text) = self.try_run_env(args, envs);
         if ok {
             return SyncOutcome::Success { output: text };
         }
@@ -704,8 +771,27 @@ impl Git {
     }
 
     pub fn merge(&self, branch: &str) -> SyncOutcome {
+        self.merge_with_identity(branch, None)
+    }
+
+    pub fn merge_with_identity(&self, branch: &str, identity: Option<(&str, &str)>) -> SyncOutcome {
         let text_args = ["merge", "--no-edit", branch];
-        self.sync_outcome(&text_args)
+        self.sync_outcome_env(&text_args, &identity_envs(identity))
+    }
+
+    /// Rebases the current branch onto `onto`.
+    pub fn rebase_onto_with_identity(&self, onto: &str, identity: Option<(&str, &str)>) -> SyncOutcome {
+        self.sync_outcome_env(&["rebase", onto], &identity_envs(identity))
+    }
+
+    /// Cherry-picks one commit onto the current branch.
+    pub fn cherry_pick_with_identity(&self, sha: &str, identity: Option<(&str, &str)>) -> SyncOutcome {
+        self.sync_outcome_env(&["cherry-pick", sha], &identity_envs(identity))
+    }
+
+    /// Creates a revert commit for one commit without opening an editor.
+    pub fn revert_with_identity(&self, sha: &str, identity: Option<(&str, &str)>) -> SyncOutcome {
+        self.sync_outcome_env(&["revert", "--no-edit", sha], &identity_envs(identity))
     }
 
     pub fn unmerged_files(&self) -> Result<Vec<String>, GitError> {
@@ -721,19 +807,52 @@ impl Git {
         self.run(&["rebase", "--abort"]).map(|_| ())
     }
 
+    pub fn abort_cherry_pick(&self) -> Result<(), GitError> {
+        self.run(&["cherry-pick", "--abort"]).map(|_| ())
+    }
+
+    pub fn abort_revert(&self) -> Result<(), GitError> {
+        self.run(&["revert", "--abort"]).map(|_| ())
+    }
+
     pub fn continue_rebase(&self) -> SyncOutcome {
+        self.continue_rebase_with_identity(None)
+    }
+
+    pub fn continue_rebase_with_identity(&self, identity: Option<(&str, &str)>) -> SyncOutcome {
         // Stage anything left unmerged only if it no longer conflicts; let Git validate.
-        self.sync_outcome(&["rebase", "--continue"])
+        self.sync_outcome_env(&["rebase", "--continue"], &identity_envs(identity))
+    }
+
+    pub fn continue_cherry_pick(&self) -> SyncOutcome {
+        self.continue_cherry_pick_with_identity(None)
+    }
+
+    pub fn continue_cherry_pick_with_identity(&self, identity: Option<(&str, &str)>) -> SyncOutcome {
+        self.sync_outcome_env(&["cherry-pick", "--continue"], &identity_envs(identity))
+    }
+
+    pub fn continue_revert(&self) -> SyncOutcome {
+        self.continue_revert_with_identity(None)
+    }
+
+    pub fn continue_revert_with_identity(&self, identity: Option<(&str, &str)>) -> SyncOutcome {
+        self.sync_outcome_env(&["revert", "--continue"], &identity_envs(identity))
     }
 
     /// Commits the resolution of a merge conflict (after files are staged).
     pub fn continue_merge(&self, message: Option<&str>) -> Result<String, GitError> {
+        self.continue_merge_with_identity(message, None)
+    }
+
+    pub fn continue_merge_with_identity(&self, message: Option<&str>, identity: Option<(&str, &str)>) -> Result<String, GitError> {
+        let envs = identity_envs(identity);
         match message.filter(|m| !m.trim().is_empty()) {
             Some(m) => {
-                self.run_stdin(&["commit", "-F", "-"], m.trim().as_bytes())?;
+                self.run_stdin_env(&["commit", "-F", "-"], m.trim().as_bytes(), &envs)?;
             }
             None => {
-                self.run(&["commit", "--no-edit"])?;
+                self.run_env(&["commit", "--no-edit"], &envs)?;
             }
         }
         self.rev_parse("HEAD").ok_or_else(|| GitError::new("Merge commit created but HEAD could not be read."))
@@ -2384,5 +2503,45 @@ mod tests {
         let empty = temp_repo();
         assert!(empty.git.log_search(10, None, None, None, None, false).unwrap().is_empty());
         assert!(empty.git.log_search(10, None, None, None, None, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn undo_last_commit_keeps_changes_staged() {
+        let repo = temp_repo();
+        write(&repo, "a.txt", "first\n");
+        repo.git.stage_all().unwrap();
+        let first = repo.git.commit("first", "", false).unwrap();
+        write(&repo, "a.txt", "second\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("second", "", false).unwrap();
+        repo.git.undo_last_commit().unwrap();
+        assert_eq!(repo.git.rev_parse("HEAD").unwrap(), first);
+        let st = repo.git.status().unwrap();
+        assert_eq!(st.staged().len(), 1);
+        assert_eq!(std::fs::read_to_string(repo.dir.join("a.txt")).unwrap(), "second\n");
+
+        // Undoing the root commit leaves the files staged on an unborn branch.
+        repo.git.undo_last_commit().unwrap();
+        let st = repo.git.status().unwrap();
+        assert!(st.initial);
+        assert_eq!(st.staged().len(), 1);
+        assert!(repo.git.undo_last_commit().is_err());
+    }
+
+    #[test]
+    fn commit_with_identity_overrides_author_for_this_commit_only() {
+        let repo = temp_repo();
+        write(&repo, "a.txt", "hello\n");
+        repo.git.stage_all().unwrap();
+        let sha = repo
+            .git
+            .commit_with_identity("custom author", "", false, Some(("Patchwork User", "patchwork@example.invalid")))
+            .unwrap();
+        let meta = repo.git.commit_meta(&sha).unwrap();
+        assert_eq!(meta.author, "Patchwork User");
+        assert_eq!(meta.author_email, "patchwork@example.invalid");
+        assert_eq!(meta.committer_email, "patchwork@example.invalid");
+        // Local repository configuration is not overwritten.
+        assert_eq!(repo.git.config_get("user.name").as_deref(), Some("Patchwork Test"));
     }
 }

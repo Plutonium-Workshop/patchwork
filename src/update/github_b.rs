@@ -381,15 +381,21 @@ impl App {
                     jobs: Load::Loading,
                     selected_job: None,
                     logs: Load::Idle,
+                    logs_updated: None,
+                    artifacts: Load::Loading,
+                    artifact_busy: None,
                     busy: false,
                     error: None,
                 });
                 let gh = self.github.clone();
                 let gh2 = self.github.clone();
+                let gh3 = self.github.clone();
                 let (o2, r2) = (owner.clone(), repo.clone());
+                let (o3, r3) = (owner.clone(), repo.clone());
                 Task::batch(vec![
                     Task::perform(async move { gh.workflow_run(&owner, &repo, run_id).await.map_err(|e| e.user_message()) }, |r| Message::Actions(ActionsMsg::RunLoaded(r))),
                     Task::perform(async move { gh2.workflow_run_jobs(&o2, &r2, run_id).await.map_err(|e| e.user_message()) }, |r| Message::Actions(ActionsMsg::JobsLoaded(r))),
+                    Task::perform(async move { gh3.workflow_run_artifacts(&o3, &r3, run_id).await.map_err(|e| e.user_message()) }, |r| Message::Actions(ActionsMsg::ArtifactsLoaded(r))),
                 ])
             }
             ActionsMsg::CloseRun => {
@@ -427,15 +433,256 @@ impl App {
                 };
                 d.selected_job = Some(job_id);
                 d.logs = Load::Loading;
+                d.logs_updated = None;
                 let (owner, repo) = (d.owner.clone(), d.repo.clone());
                 let gh = self.github.clone();
                 Task::perform(async move { gh.job_logs(&owner, &repo, job_id).await.map_err(|e| e.user_message()) }, |r| Message::Actions(ActionsMsg::LogsLoaded(r)))
             }
             ActionsMsg::LogsLoaded(r) => {
                 if let Some(d) = self.actions.run_detail.as_mut() {
-                    d.logs = Load::from_result(r);
+                    match r {
+                        Ok(text) => {
+                            d.logs = Load::Ready(text);
+                            d.logs_updated = Some(Instant::now());
+                        }
+                        Err(e) => {
+                            // While a job is still running GitHub may not have a log archive yet.
+                            // Keep the last lines on screen and retry on the next live poll.
+                            let active = d.run.ready().and_then(|run| run.status.as_deref()).map(|s| s != "completed").unwrap_or(false);
+                            if !(active && d.logs.ready().is_some()) {
+                                d.logs = Load::Failed(e);
+                            }
+                        }
+                    }
                 }
                 Task::none()
+            }
+            ActionsMsg::ArtifactsLoaded(r) => {
+                if let Some(d) = self.actions.run_detail.as_mut() {
+                    d.artifacts = Load::from_result(r);
+                }
+                Task::none()
+            }
+            ActionsMsg::DownloadArtifact { id, name } => {
+                let Some(d) = self.actions.run_detail.as_ref() else {
+                    return Task::none();
+                };
+                if d.artifact_busy.is_some() {
+                    return Task::none();
+                }
+                let Some(gh) = self.api_client() else {
+                    self.toast(BadgeKind::Warning, "Sign in to download workflow artifacts.");
+                    return Task::none();
+                };
+                let (owner, repo) = (d.owner.clone(), d.repo.clone());
+                if let Some(d) = self.actions.run_detail.as_mut() {
+                    d.artifact_busy = Some(id);
+                }
+                let safe_name: String = name
+                    .chars()
+                    .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+                    .collect();
+                let file_name = if safe_name.to_ascii_lowercase().ends_with(".zip") {
+                    safe_name
+                } else {
+                    format!("{safe_name}.zip")
+                };
+                Task::perform(
+                    async move {
+                        let dialog_name = file_name.clone();
+                        let target = crate::update::run_blocking(move || {
+                            let mut dialog = rfd::FileDialog::new().set_title(format!("Save {dialog_name}")).set_file_name(&dialog_name);
+                            if let Ok(profile) = std::env::var("USERPROFILE") {
+                                let downloads = std::path::PathBuf::from(profile).join("Downloads");
+                                if downloads.is_dir() {
+                                    dialog = dialog.set_directory(downloads);
+                                }
+                            }
+                            dialog.save_file().ok_or_else(|| "Download cancelled.".to_string())
+                        })
+                        .await??;
+                        let bytes = gh.download_artifact(&owner, &repo, id).await.map_err(|e| e.user_message())?;
+                        let target_display = target.display().to_string();
+                        crate::update::run_blocking(move || {
+                            std::fs::write(&target, &bytes).map_err(|e| format!("Could not save the artifact: {e}"))
+                        })
+                        .await??;
+                        Ok::<String, String>(format!("Downloaded {file_name} to {target_display}."))
+                    },
+                    |r| Message::Actions(ActionsMsg::ArtifactDownloadDone(r)),
+                )
+            }
+            ActionsMsg::ArtifactDownloadDone(result) => {
+                if let Some(d) = self.actions.run_detail.as_mut() {
+                    d.artifact_busy = None;
+                }
+                match result {
+                    Ok(msg) => self.toast_success(msg),
+                    Err(e) if e == "Download cancelled." => self.toast(BadgeKind::Info, e),
+                    Err(e) => self.toast_error(e),
+                }
+                Task::none()
+            }
+            ActionsMsg::StartDispatch(workflow_id) => {
+                let Some((owner, repo)) = self.actions_repo() else {
+                    return Task::none();
+                };
+                let Some(workflow) = self.actions.workflows.ready().and_then(|list| list.iter().find(|w| w.id == workflow_id)).cloned() else {
+                    self.toast(BadgeKind::Warning, "Refresh workflows and try again.");
+                    return Task::none();
+                };
+                let full = format!("{owner}/{repo}");
+                let default_ref = self
+                    .remote
+                    .repo
+                    .ready()
+                    .filter(|r| r.full_name.eq_ignore_ascii_case(&full))
+                    .map(|r| r.default_branch.clone())
+                    .filter(|b| !b.is_empty())
+                    .unwrap_or_else(|| "main".into());
+                self.actions.dispatch = Some(DispatchForm {
+                    workflow_id,
+                    workflow_name: workflow.name.clone(),
+                    ref_name: default_ref,
+                    inputs: Vec::new(),
+                    loading: true,
+                    busy: false,
+                    error: None,
+                });
+                let gh = self.github.clone();
+                let path = workflow.path.clone();
+                Task::perform(
+                    async move { gh.workflow_dispatch_setup(&owner, &repo, &path).await.map_err(|e| e.user_message()) },
+                    move |result| Message::Actions(ActionsMsg::DispatchInputsLoaded { workflow_id, result }),
+                )
+            }
+            ActionsMsg::DispatchInputsLoaded { workflow_id, result } => {
+                let Some(form) = self.actions.dispatch.as_mut().filter(|f| f.workflow_id == workflow_id) else {
+                    return Task::none();
+                };
+                form.loading = false;
+                match result {
+                    Ok((defs, default_ref)) => {
+                        if !default_ref.trim().is_empty() {
+                            form.ref_name = default_ref;
+                        }
+                        form.inputs = defs
+                            .into_iter()
+                            .map(|def| {
+                                let mut value = def.default_value.clone();
+                                if def.kind == "boolean" && value.is_empty() {
+                                    value = "false".into();
+                                }
+                                WorkflowInputValue { def, value }
+                            })
+                            .collect();
+                        form.error = None;
+                    }
+                    Err(e) => form.error = Some(e),
+                }
+                Task::none()
+            }
+            ActionsMsg::DispatchRef(v) => {
+                if let Some(form) = self.actions.dispatch.as_mut() {
+                    form.ref_name = v;
+                }
+                Task::none()
+            }
+            ActionsMsg::DispatchInputValue { index, value } => {
+                if let Some(form) = self.actions.dispatch.as_mut() {
+                    if let Some(input) = form.inputs.get_mut(index) {
+                        input.value = value;
+                    }
+                }
+                Task::none()
+            }
+            ActionsMsg::DispatchInputBool { index, value } => {
+                if let Some(form) = self.actions.dispatch.as_mut() {
+                    if let Some(input) = form.inputs.get_mut(index) {
+                        input.value = if value { "true".into() } else { "false".into() };
+                    }
+                }
+                Task::none()
+            }
+            ActionsMsg::CloseDispatch => {
+                if !self.actions.dispatch.as_ref().map(|f| f.busy).unwrap_or(false) {
+                    self.actions.dispatch = None;
+                }
+                Task::none()
+            }
+            ActionsMsg::SubmitDispatch => {
+                let Some(form) = self.actions.dispatch.clone() else {
+                    return Task::none();
+                };
+                if form.loading || form.busy {
+                    return Task::none();
+                }
+                let Some((owner, repo)) = self.actions_repo() else {
+                    self.toast(BadgeKind::Warning, "Load a repository first.");
+                    return Task::none();
+                };
+                let ref_name = form.ref_name.trim().to_string();
+                if ref_name.is_empty() {
+                    if let Some(form) = self.actions.dispatch.as_mut() {
+                        form.error = Some("Enter a branch or tag to run the workflow on.".into());
+                    }
+                    return Task::none();
+                }
+                let mut payload = serde_json::Map::new();
+                for input in &form.inputs {
+                    let value = input.value.trim();
+                    if input.def.required && value.is_empty() {
+                        if let Some(form) = self.actions.dispatch.as_mut() {
+                            form.error = Some(format!("{} is required.", input.def.name));
+                        }
+                        return Task::none();
+                    }
+                    if value.is_empty() && input.def.kind != "boolean" {
+                        continue;
+                    }
+                    let normalized = if input.def.kind == "boolean" {
+                        if input.value.eq_ignore_ascii_case("true") { "true" } else { "false" }
+                    } else {
+                        value
+                    };
+                    payload.insert(input.def.name.clone(), serde_json::Value::String(normalized.to_string()));
+                }
+                let Some(gh) = self.api_client() else {
+                    return Task::none();
+                };
+                let workflow_id = form.workflow_id;
+                let name = form.workflow_name.clone();
+                if let Some(form) = self.actions.dispatch.as_mut() {
+                    form.busy = true;
+                    form.error = None;
+                }
+                Task::perform(
+                    async move {
+                        gh.dispatch_workflow(&owner, &repo, workflow_id, &ref_name, serde_json::Value::Object(payload))
+                            .await
+                            .map(|_| format!("Started {name} on {ref_name}."))
+                            .map_err(|e| e.user_message())
+                    },
+                    |r| Message::Actions(ActionsMsg::DispatchDone(r)),
+                )
+            }
+            ActionsMsg::DispatchDone(result) => {
+                if let Some(form) = self.actions.dispatch.as_mut() {
+                    form.busy = false;
+                }
+                match result {
+                    Ok(msg) => {
+                        self.actions.dispatch = None;
+                        self.toast_success(msg);
+                        self.actions_runs_task(self.actions.page.max(1), false)
+                    }
+                    Err(e) => {
+                        if let Some(form) = self.actions.dispatch.as_mut() {
+                            form.error = Some(e);
+                        }
+                        Task::none()
+                    }
+                }
             }
             ActionsMsg::CancelRun => {
                 let Some(d) = self.actions.run_detail.as_ref() else {
@@ -481,9 +728,12 @@ impl App {
                 let selected = d.selected_job;
                 let (o2, r2) = (owner.clone(), repo.clone());
                 let (o3, r3) = (owner.clone(), repo.clone());
+                let gh4 = self.github.clone();
+                let (o4, r4) = (owner.clone(), repo.clone());
                 let mut tasks = vec![
                     Task::perform(async move { gh.workflow_run(&owner, &repo, run_id).await.map_err(|e| e.user_message()) }, |r| Message::Actions(ActionsMsg::RunLoaded(r))),
                     Task::perform(async move { gh2.workflow_run_jobs(&o2, &r2, run_id).await.map_err(|e| e.user_message()) }, |r| Message::Actions(ActionsMsg::JobsLoaded(r))),
+                    Task::perform(async move { gh4.workflow_run_artifacts(&o4, &r4, run_id).await.map_err(|e| e.user_message()) }, |r| Message::Actions(ActionsMsg::ArtifactsLoaded(r))),
                 ];
                 if let Some(job) = selected {
                     let gh3 = self.github.clone();
@@ -1341,6 +1591,21 @@ impl App {
                 self.update.result = Some(result);
                 Task::none()
             }
+            UpdateMsg::BackgroundChecked(result) => {
+                self.update.checking = false;
+                self.update.last_checked = Some(chrono::Utc::now().timestamp());
+                match result {
+                    Ok(Some(info)) => {
+                        self.update.result = Some(Ok(Some(info)));
+                    }
+                    Ok(None) => {
+                        self.update.result = Some(Ok(None));
+                    }
+                    // Background failures stay silent and keep any earlier result.
+                    Err(_) => {}
+                }
+                Task::none()
+            }
             UpdateMsg::Downloaded(result) => {
                 self.update.downloading = false;
                 match result {
@@ -1388,12 +1653,28 @@ impl App {
 
     /// Starts a release check against `settings.update_repo` ("owner/repo").
     pub(crate) fn check_updates_task(&mut self) -> Task<Message> {
+        self.check_updates_task_inner(false)
+    }
+
+    /// Silent background release check used after startup and every 24 hours. It reports
+    /// failures only through `UpdateMsg::BackgroundChecked` and never shows a toast.
+    pub(crate) fn check_updates_task_silent(&mut self) -> Task<Message> {
+        self.check_updates_task_inner(true)
+    }
+
+    fn check_updates_task_inner(&mut self, background: bool) -> Task<Message> {
         if self.update.checking || self.update.downloading || self.update.installing {
             return Task::none();
         }
-        self.update.downloaded_path = None;
-        let repo_setting = self.settings.update_repo.trim().trim_start_matches("https://github.com/").trim_end_matches('/').to_string();
+        if !background {
+            self.update.downloaded_path = None;
+        }
+        let configured = self.settings.update_repo.trim().trim_start_matches("https://github.com/").trim_end_matches('/');
+        let repo_setting = if configured.is_empty() { crate::config::DEFAULT_UPDATE_REPO } else { configured };
         let Some((owner, repo)) = repo_setting.split_once('/') else {
+            if background {
+                return Task::none();
+            }
             let msg = "Set an update repository (owner/repo) in Settings → Updates first.".to_string();
             self.update.result = Some(Err(msg.clone()));
             self.toast(BadgeKind::Warning, msg);
@@ -1401,7 +1682,9 @@ impl App {
         };
         let (owner, repo) = (owner.to_string(), repo.trim_end_matches(".git").to_string());
         self.update.checking = true;
-        self.settings_ui.checking_updates = true;
+        if !background {
+            self.settings_ui.checking_updates = true;
+        }
         let gh = self.github.clone();
         Task::perform(
             async move {
@@ -1429,7 +1712,13 @@ impl App {
                     asset_name: asset.map(|a| a.name.clone()),
                 }))
             },
-            |r| Message::Update(UpdateMsg::Checked(r)),
+            move |r| {
+                Message::Update(if background {
+                    UpdateMsg::BackgroundChecked(r)
+                } else {
+                    UpdateMsg::Checked(r)
+                })
+            },
         )
     }
 

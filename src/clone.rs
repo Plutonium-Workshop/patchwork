@@ -47,6 +47,79 @@ pub enum CloneEvent {
     },
 }
 
+/// Optional clone settings chosen in the clone dialog.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloneOptions {
+    pub branch: String,
+    pub depth: Option<u32>,
+    pub submodules: bool,
+}
+
+impl CloneOptions {
+    /// Validates raw dialog fields. Empty branch means the remote default branch; empty depth
+    /// means a full clone.
+    pub fn from_input(branch: &str, depth: &str, submodules: bool) -> Result<Self, String> {
+        let branch = branch.trim().to_string();
+        validate_branch(&branch)?;
+        let depth = depth.trim();
+        let depth = if depth.is_empty() {
+            None
+        } else {
+            let n: u32 = depth
+                .parse()
+                .map_err(|_| "Clone depth must be a whole number between 1 and 1000000.".to_string())?;
+            if n == 0 || n > 1_000_000 {
+                return Err("Clone depth must be between 1 and 1000000.".to_string());
+            }
+            Some(n)
+        };
+        Ok(CloneOptions { branch, depth, submodules })
+    }
+}
+
+fn validate_branch(branch: &str) -> Result<(), String> {
+    if branch.is_empty() {
+        return Ok(());
+    }
+    if branch.starts_with('-') || branch.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Branch name must not start with '-' or contain spaces or control characters.".to_string());
+    }
+    Ok(())
+}
+
+/// Builds the Git clone arguments (without the executable name). Kept separate so the
+/// branch, shallow-depth and submodule options can be tested without spawning Git.
+pub fn build_clone_args(url: &str, destination: &std::path::Path, options: &CloneOptions) -> Result<Vec<String>, String> {
+    let branch = options.branch.trim();
+    validate_branch(branch)?;
+    if let Some(depth) = options.depth {
+        if depth == 0 || depth > 1_000_000 {
+            return Err("Clone depth must be between 1 and 1000000.".to_string());
+        }
+    }
+    let mut args = vec![
+        "-c".to_string(),
+        "core.quotepath=false".to_string(),
+        "clone".to_string(),
+        "--progress".to_string(),
+    ];
+    if !branch.is_empty() {
+        args.push("--branch".to_string());
+        args.push(branch.to_string());
+    }
+    if let Some(depth) = options.depth {
+        args.push("--depth".to_string());
+        args.push(depth.to_string());
+    }
+    if options.submodules {
+        args.push("--recurse-submodules".to_string());
+    }
+    args.push("--".to_string());
+    args.push(url.to_string());
+    args.push(destination.to_string_lossy().into_owned());
+    Ok(args)
+}
+
 static EVENTS: LazyLock<broadcast::Sender<CloneEvent>> =
     LazyLock::new(|| broadcast::channel(256).0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -81,7 +154,7 @@ pub fn cancel() {
 /// Returns an error immediately when the input is invalid, the destination folder already
 /// contains files, a clone is already running, or no Tokio runtime is available. Once the
 /// job starts, subscribe with [`events`] to receive progress, completion and cancellation.
-pub fn start(url: String, destination: PathBuf) -> Result<(), String> {
+pub fn start(url: String, destination: PathBuf, options: CloneOptions) -> Result<(), String> {
     let url = url.trim().to_string();
     if url.is_empty() {
         return Err("Enter a repository URL or local path to clone.".to_string());
@@ -91,6 +164,12 @@ pub fn start(url: String, destination: PathBuf) -> Result<(), String> {
     }
     if url.starts_with('-') {
         return Err("The repository address must not start with '-'.".to_string());
+    }
+    validate_branch(options.branch.trim())?;
+    if let Some(depth) = options.depth {
+        if depth == 0 || depth > 1_000_000 {
+            return Err("Clone depth must be between 1 and 1000000.".to_string());
+        }
     }
     if destination.as_os_str().is_empty() {
         return Err("Choose a destination folder for the clone.".to_string());
@@ -140,7 +219,7 @@ pub fn start(url: String, destination: PathBuf) -> Result<(), String> {
 
     let (tx, rx) = oneshot::channel();
     *CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-    handle.spawn(run_clone(url, destination, rx, existed_before));
+    handle.spawn(run_clone(url, destination, options, rx, existed_before));
     Ok(())
 }
 
@@ -172,6 +251,7 @@ fn git_command() -> tokio::process::Command {
 async fn run_clone(
     url: String,
     destination: PathBuf,
+    options: CloneOptions,
     mut cancel_rx: oneshot::Receiver<()>,
     existed_before: bool,
 ) {
@@ -183,14 +263,16 @@ async fn run_clone(
         destination: destination.clone(),
     });
 
+    let args = match build_clone_args(&url, &destination, &options) {
+        Ok(args) => args,
+        Err(e) => {
+            let _ = EVENTS.send(CloneEvent::Done { destination, result: Err(e) });
+            finish_job();
+            return;
+        }
+    };
     let mut cmd = git_command();
-    cmd.arg("-c")
-        .arg("core.quotepath=false")
-        .arg("clone")
-        .arg("--progress")
-        .arg("--")
-        .arg(&url)
-        .arg(&destination)
+    cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -847,9 +929,41 @@ mod tests {
     }
 
     #[test]
+    fn clone_options_validate_and_build_arguments() {
+        let dest = std::path::Path::new("/tmp/demo");
+        let plain = build_clone_args("https://example.com/a.git", dest, &CloneOptions::default()).unwrap();
+        assert!(plain.ends_with(&["--".to_string(), "https://example.com/a.git".to_string(), "/tmp/demo".to_string()]));
+        assert!(!plain.contains(&"--depth".to_string()));
+        assert!(!plain.contains(&"--branch".to_string()));
+        assert!(!plain.contains(&"--recurse-submodules".to_string()));
+
+        let opts = CloneOptions::from_input(" release/1.0 ", " 5 ", true).unwrap();
+        assert_eq!(opts.branch, "release/1.0");
+        assert_eq!(opts.depth, Some(5));
+        let args = build_clone_args("https://example.com/a.git", dest, &opts).unwrap();
+        let branch_pos = args.iter().position(|a| a == "--branch").unwrap();
+        assert_eq!(args[branch_pos + 1], "release/1.0");
+        let depth_pos = args.iter().position(|a| a == "--depth").unwrap();
+        assert_eq!(args[depth_pos + 1], "5");
+        assert!(args.contains(&"--recurse-submodules".to_string()));
+
+        assert!(CloneOptions::from_input("", "0", false).is_err());
+        assert!(CloneOptions::from_input("", "abc", false).is_err());
+        assert!(CloneOptions::from_input("-bad", "", false).is_err());
+        assert!(CloneOptions::from_input("has space", "", false).is_err());
+        assert!(CloneOptions::from_input("", "", false).unwrap().depth.is_none());
+    }
+
+    #[test]
     fn start_validates_input_before_spawning() {
-        assert!(start("".to_string(), PathBuf::from("demo")).is_err());
-        assert!(start("--upload-pack=evil".to_string(), PathBuf::from("demo")).is_err());
+        assert!(start("".to_string(), PathBuf::from("demo"), CloneOptions::default()).is_err());
+        assert!(start("--upload-pack=evil".to_string(), PathBuf::from("demo"), CloneOptions::default()).is_err());
+        assert!(start(
+            "https://github.com/acme/app.git".to_string(),
+            PathBuf::from("demo"),
+            CloneOptions { branch: "-bad".into(), ..Default::default() }
+        )
+        .is_err());
         let existing_file = std::env::temp_dir().join(format!(
             "patchwork-clone-file-{}",
             uuid::Uuid::new_v4()
@@ -857,7 +971,8 @@ mod tests {
         std::fs::write(&existing_file, "x").unwrap();
         assert!(start(
             "https://github.com/acme/app.git".to_string(),
-            existing_file.clone()
+            existing_file.clone(),
+            CloneOptions::default()
         )
         .is_err());
         let _ = std::fs::remove_file(existing_file);
@@ -870,7 +985,8 @@ mod tests {
         std::fs::write(non_empty.join("keep.txt"), "keep").unwrap();
         assert!(start(
             "https://github.com/acme/app.git".to_string(),
-            non_empty.clone()
+            non_empty.clone(),
+            CloneOptions::default()
         )
         .is_err());
         assert!(non_empty.join("keep.txt").exists());
@@ -883,7 +999,7 @@ mod tests {
             "patchwork-clone-runtime-{}",
             uuid::Uuid::new_v4()
         ));
-        let result = start("https://github.com/acme/app.git".to_string(), dest);
+        let result = start("https://github.com/acme/app.git".to_string(), dest, CloneOptions::default());
         assert!(result.is_err());
         assert!(!is_running());
     }

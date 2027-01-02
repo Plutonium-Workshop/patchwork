@@ -46,7 +46,12 @@ pub fn view(app: &App) -> Option<El<'_>> {
     // No `on_submit` here: Enter is already handled globally while the palette is
     // open (`update_palette(PaletteMsg::Execute)`), and adding a second submit path
     // could execute the selected command twice.
-    let search: El<'_> = text_input("Search commands, repositories, workspaces…", app.palette.query.as_str())
+    let placeholder = if app.palette.quick_open {
+        "Quick open repositories, branches and settings…"
+    } else {
+        "Search commands, repositories, workspaces…"
+    };
+    let search: El<'_> = text_input(placeholder, app.palette.query.as_str())
         .id(text_input::Id::new("patchwork-palette-query"))
         .on_input(|v| Message::Palette(PaletteMsg::Query(v)))
         .padding([10, 14])
@@ -122,6 +127,11 @@ pub fn view(app: &App) -> Option<El<'_>> {
         .push(key_hint(c, "↑↓", "Navigate"))
         .push(key_hint(c, "Enter", "Run"))
         .push(key_hint(c, "Esc", "Close"))
+        .push(if app.palette.quick_open {
+            key_hint(c, "Ctrl+K", "All commands")
+        } else {
+            key_hint(c, "Ctrl+P", "Quick open")
+        })
         .push(common::hfill())
         .push(common::small(
             c,

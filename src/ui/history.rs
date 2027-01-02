@@ -425,11 +425,28 @@ fn detail_view<'a>(app: &'a App, d: &'a CommitDetailData) -> El<'a> {
     let m = &d.meta;
     let mut col = Column::new().spacing(12).width(Length::Fill);
 
-    let head = Row::new()
+    let mut head = Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
         .push(ui::h2(c, m.summary().to_string()))
-        .push(ui::hfill())
+        .push(ui::hfill());
+    if let Some(repo_path) = app.history_repo() {
+        let path = repo_path.to_string_lossy().into_owned();
+        head = head
+            .push(ui::btn_sm(
+                c,
+                "Cherry-pick",
+                Some(Message::Local(crate::state::LocalMsg::CherryPickCommit { path: path.clone(), sha: m.sha.clone() })),
+                ButtonKind::Secondary,
+            ))
+            .push(ui::btn_sm(
+                c,
+                "Revert",
+                Some(Message::Local(crate::state::LocalMsg::RevertCommit { path, sha: m.sha.clone() })),
+                ButtonKind::Secondary,
+            ));
+    }
+    head = head
         .push(ui::btn_sm(
             c,
             "Copy SHA",

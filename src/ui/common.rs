@@ -30,15 +30,21 @@ const FONT_SEMIBOLD: Font = Font { weight: Weight::Semibold, ..Font::DEFAULT };
 
 // ---------- Brand mark & animation tick ----------
 
-/// Embedded application mark (white + mint, transparent background), generated from
-/// `assets/brandmark/pwblacklogo.png` by `examples/mkicon.rs`.
-const LOGO_BYTES: &[u8] = include_bytes!("../../assets/logo-mark.png");
+/// Patchwork brand mark from the brand kit, with variants for dark and light surfaces.
+const MARK_ON_DARK: &[u8] = include_bytes!("../../brandkit/logos/patchwork-mark-on-dark.png");
+const MARK_ON_LIGHT: &[u8] = include_bytes!("../../brandkit/logos/patchwork-mark-on-light.png");
 
 /// The Patchwork brand mark as an image widget with a transparent background. The handle is
-/// created once and cloned afterwards so iced reuses the uploaded texture.
-pub fn brand_logo<'a>(size: f32) -> El<'a> {
-    static LOGO: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
-    let handle = LOGO.get_or_init(|| iced::widget::image::Handle::from_bytes(LOGO_BYTES)).clone();
+/// created once and cloned afterwards so iced reuses the uploaded texture. Do not stretch or
+/// recolor the mark; keep it at 24 px or larger.
+pub fn brand_logo_for<'a>(dark: bool, size: f32) -> El<'a> {
+    static DARK: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
+    static LIGHT: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
+    let handle = if dark {
+        DARK.get_or_init(|| iced::widget::image::Handle::from_bytes(MARK_ON_DARK)).clone()
+    } else {
+        LIGHT.get_or_init(|| iced::widget::image::Handle::from_bytes(MARK_ON_LIGHT)).clone()
+    };
     iced::widget::image(handle)
         .width(size)
         .height(size)
@@ -46,20 +52,19 @@ pub fn brand_logo<'a>(size: f32) -> El<'a> {
         .into()
 }
 
-/// Horizontal Patchwork wordmark cropped from the website artwork (1407x255, transparent).
-/// `dark` selects the art for dark backgrounds (soft white + mint); otherwise the art for
-/// light backgrounds is used.
-const WORDMARK_LIGHT: &[u8] = include_bytes!("../../assets/wordmark-light.png");
-const WORDMARK_DARK: &[u8] = include_bytes!("../../assets/wordmark-dark.png");
-const WORDMARK_RATIO: f32 = 255.0 / 1407.0;
+/// Horizontal Patchwork wordmark from the brand kit (2148x398, transparent).
+/// `dark` selects the art for dark backgrounds; otherwise the art for light backgrounds is used.
+const WORDMARK_ON_DARK: &[u8] = include_bytes!("../../brandkit/logos/patchwork-wordmark-on-dark.png");
+const WORDMARK_ON_LIGHT: &[u8] = include_bytes!("../../brandkit/logos/patchwork-wordmark-on-light.png");
+const WORDMARK_RATIO: f32 = 398.0 / 2148.0;
 
 pub fn wordmark<'a>(dark: bool, width: f32) -> El<'a> {
-    static LIGHT: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
     static DARK: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
+    static LIGHT: std::sync::OnceLock<iced::widget::image::Handle> = std::sync::OnceLock::new();
     let handle = if dark {
-        LIGHT.get_or_init(|| iced::widget::image::Handle::from_bytes(WORDMARK_LIGHT)).clone()
+        DARK.get_or_init(|| iced::widget::image::Handle::from_bytes(WORDMARK_ON_DARK)).clone()
     } else {
-        DARK.get_or_init(|| iced::widget::image::Handle::from_bytes(WORDMARK_DARK)).clone()
+        LIGHT.get_or_init(|| iced::widget::image::Handle::from_bytes(WORDMARK_ON_LIGHT)).clone()
     };
     iced::widget::image(handle)
         .width(width)
@@ -781,13 +786,19 @@ pub fn modal<'a>(c: &Colors, title: &str, width: f32, body: El<'a>) -> El<'a> {
     let vis = modal_visibility();
     let close = btn_icon(c, "x", None, Some(Message::Modal(crate::state::ModalMsg::Close)), ButtonKind::Ghost);
     let head = Row::new().spacing(8).align_y(Alignment::Center).push(h2(c, title)).push(hfill()).push(close);
+    // Tall forms (for example the Markdown composer) scroll inside the dialog instead of
+    // pushing the action buttons off-screen in a short window.
+    let scroll_body = scrollable(body)
+        .width(Length::Fill)
+        .style(move |_t, _s| style::scrollable_style(&cc));
     let dialog = container(
         Column::new()
             .spacing(16)
             .push(head)
-            .push(body),
+            .push(scroll_body),
     )
     .width(Length::Fixed(width))
+    .max_height(580.0)
     .padding(24)
     .style(move |_t| style::dialog(&cc));
     // The panel settles down a few pixels while the dimmed backdrop fades in (and does the
@@ -797,7 +808,12 @@ pub fn modal<'a>(c: &Colors, title: &str, width: f32, body: El<'a>) -> El<'a> {
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .padding(iced::Padding { top: (1.0 - vis) * 18.0, ..iced::Padding::ZERO })
+        .padding(iced::Padding {
+            top: 16.0 + (1.0 - vis) * 18.0,
+            bottom: 16.0,
+            left: 16.0,
+            right: 16.0,
+        })
         .style(move |_t| style::modal_backdrop_alpha(&cc, vis))
         .into()
 }

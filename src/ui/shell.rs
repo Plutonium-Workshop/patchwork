@@ -5,7 +5,7 @@
 use crate::app::App;
 use crate::github;
 use crate::message::Message;
-use crate::state::{LoginMsg, PaletteMsg, Route};
+use crate::state::{LoginMsg, PaletteMsg, Route, SettingsMsg};
 use crate::theme::Colors;
 use crate::ui::common::{self, hfill, icon_btn, icons, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
@@ -102,7 +102,7 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
         .spacing(6)
         .padding([0, 12]);
 
-    let mut brand = Row::new().spacing(8).align_y(Alignment::Center).push(common::brand_logo(24.0));
+    let mut brand = Row::new().spacing(8).align_y(Alignment::Center).push(common::brand_logo_for(c.is_dark, 24.0));
     if app.sidebar_visible {
         brand = brand.push(text("Patchwork".to_string()).size(14.5).color(c.text).font(common_bold()));
     }
@@ -163,6 +163,35 @@ fn titlebar<'a>(app: &'a App) -> El<'a> {
         Some(Message::Palette(PaletteMsg::Open)),
         ButtonKind::Secondary,
     ));
+
+    if let Some(info) = app.update.available_update() {
+        let version = info.version.clone();
+        let busy = app.update.downloading || app.update.installing;
+        let label = if app.update.downloading {
+            "Downloading update…".to_string()
+        } else if app.update.installing {
+            "Installing update…".to_string()
+        } else {
+            format!("Update {version}")
+        };
+        let cc = *c;
+        let inner = Row::new()
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .push(icons::icon("download", 14.0, cc.accent))
+            .push(text(label).size(12.5).color(cc.text).font(common_bold()))
+            .push(common::badge(c, "New", BadgeKind::Accent));
+        let update_btn: El<'_> = button(inner)
+            .padding([5, 10])
+            .style(move |t, s| style::button_style(&cc, ButtonKind::Secondary)(t, s))
+            .on_press_maybe(if busy { None } else { Some(Message::SettingsUi(SettingsMsg::InstallUpdate)) })
+            .into();
+        bar = bar.push(common::tip(
+            c,
+            update_btn,
+            format!("Patchwork {version} is available. Click to install the update."),
+        ));
+    }
 
     if app.signed_in() {
         bar = bar.push(common::icon_btn_tip(
@@ -225,32 +254,24 @@ fn sidebar<'a>(app: &'a App) -> El<'a> {
     let width = app.settings.sidebar_width.clamp(180.0, 420.0);
 
     let mut nav = Column::new().spacing(2).padding([8, 10]).width(Length::Fill);
-    // Navigation drawer: one short destination per row with clear grouped labels. Secondary
-    // screens remain reachable from Profile, Settings or the command palette.
+    // Navigation drawer: related screens share one destination and switch with the tab strip
+    // above the screen. Secondary routes stay reachable from the palette and shortcuts.
     nav = nav.push(nav_item(app, "Home", "fa-house", Route::Dashboard, None));
     nav = nav.push(sidebar_label(c, "GitHub"));
-    nav = nav.push(nav_item(app, "Repositories", "fa-folder-tree", Route::Repositories, None));
-    nav = nav.push(nav_item(app, "Templates", "fa-cubes", Route::Templates, None));
-    nav = nav.push(nav_item(app, "Issues", "fa-circle-dot", Route::Issues, None));
-    nav = nav.push(nav_item(app, "Pull requests", "fa-code-pull-request", Route::Pulls, None));
+    nav = nav.push(nav_item_group(app, "Repositories", "fa-folder-tree", Route::Repositories, "repos", None));
+    nav = nav.push(nav_item_group(app, "Issues & PRs", "fa-code-pull-request", Route::Issues, "issues", None));
     nav = nav.push(nav_item(app, "Actions", "fa-play", Route::Actions, None));
     nav = nav.push(nav_item(app, "Notifications", "fa-bell", Route::Notifications, Some(app.unread_notifications)));
 
     nav = nav.push(sidebar_label(c, "Local"));
-    nav = nav.push(nav_item(app, "Local changes", "fa-code-commit", Route::Local, None));
-    nav = nav.push(nav_item(app, "Branches", "fa-code-branch", Route::Branches, None));
-    nav = nav.push(nav_item(app, "Stashes", "fa-box-archive", Route::Stashes, None));
-    nav = nav.push(nav_item(app, "History", "fa-clock-rotate-left", Route::History, None));
-    nav = nav.push(nav_item(app, "Compare", "fa-code-compare", Route::Compare, None));
+    nav = nav.push(nav_item_group(app, "Changes", "fa-code-commit", Route::Local, "changes", None));
+    nav = nav.push(nav_item_group(app, "History", "fa-clock-rotate-left", Route::History, "history", None));
+    nav = nav.push(nav_item(app, "Workspace", "fa-table-columns", Route::Workspace, None));
 
     nav = nav.push(sidebar_label(c, "Tools"));
-    nav = nav.push(nav_item(app, "Workspace", "fa-table-columns", Route::Workspace, None));
     nav = nav.push(nav_item(app, "Editor", "fa-pen-to-square", Route::Editor, None));
     nav = nav.push(nav_item(app, "Terminal", "fa-terminal", Route::Terminal, None));
     nav = nav.push(nav_item(app, "Ports & tunnels", "fa-network-wired", Route::Ports, None));
-    nav = nav.push(nav_item(app, "Command history", "fa-clock", Route::GitHistory, None));
-
-    nav = nav.push(sidebar_label(c, "Cloudflare"));
     nav = nav.push(nav_item(app, "Cloudflare", "fa-cloud", Route::Cloudflare, None));
 
     let scroll = iced::widget::scrollable(nav)
@@ -295,12 +316,32 @@ fn sidebar_label<'a>(c: &Colors, label: &str) -> El<'a> {
         .into()
 }
 
+/// Groups routes under one sidebar destination. The tab strip in `screen` switches between
+/// the routes in a group, so the sidebar stays short without removing any screen.
+fn route_group(route: &Route) -> Option<&'static str> {
+    match route {
+        Route::Repositories | Route::Templates | Route::RemoteRepo { .. } => Some("repos"),
+        Route::Issues | Route::Pulls => Some("issues"),
+        Route::Local | Route::Branches | Route::Stashes => Some("changes"),
+        Route::History | Route::Compare | Route::GitHistory => Some("history"),
+        _ => None,
+    }
+}
+
+fn nav_item_group<'a>(app: &'a App, label: &str, icon_name: &str, route: Route, group: &'static str, badge: Option<usize>) -> El<'a> {
+    nav_item_inner(app, label, icon_name, route, Some(group), badge)
+}
+
 fn nav_item<'a>(app: &'a App, label: &str, icon_name: &str, route: Route, badge: Option<usize>) -> El<'a> {
+    nav_item_inner(app, label, icon_name, route, None, badge)
+}
+
+fn nav_item_inner<'a>(app: &'a App, label: &str, icon_name: &str, route: Route, group: Option<&'static str>, badge: Option<usize>) -> El<'a> {
     let c = &app.colors;
     let cc = *c;
-    let active = match (&app.route, &route) {
-        (Route::RemoteRepo { .. }, Route::Repositories) => true,
-        (a, b) => a == b,
+    let active = match group {
+        Some(g) => route_group(&app.route) == Some(g),
+        None => app.route == route,
     };
     let fg = if active { c.accent } else { c.text_secondary };
     let mut content = Row::new()
@@ -369,6 +410,45 @@ fn statusbar<'a>(app: &'a App) -> El<'a> {
 
 // ---------- Screen dispatch ----------
 
+/// Tab strip for grouped sidebar destinations, or `None` for standalone routes.
+fn hub_tabs<'a>(app: &'a App) -> Option<El<'a>> {
+    let c = &app.colors;
+    let cc = *c;
+    let tabs: Vec<(&str, Route)> = match &app.route {
+        Route::Repositories | Route::Templates | Route::RemoteRepo { .. } => vec![
+            ("Repositories", Route::Repositories),
+            ("Templates", Route::Templates),
+        ],
+        Route::Issues | Route::Pulls => vec![
+            ("Issues", Route::Issues),
+            ("Pull requests", Route::Pulls),
+        ],
+        Route::Local | Route::Branches | Route::Stashes => vec![
+            ("Local changes", Route::Local),
+            ("Branches", Route::Branches),
+            ("Stashes", Route::Stashes),
+        ],
+        Route::History | Route::Compare | Route::GitHistory => vec![
+            ("History", Route::History),
+            ("Compare", Route::Compare),
+            ("Command history", Route::GitHistory),
+        ],
+        _ => return None,
+    };
+    let items = tabs
+        .into_iter()
+        .map(|(label, route)| {
+            let active = app.route == route || (route == Route::Repositories && matches!(app.route, Route::RemoteRepo { .. }));
+            (label.to_string(), active, Message::Nav(route))
+        })
+        .collect();
+    let strip = container(common::tabs(c, items))
+        .padding(Padding { top: 10.0, right: 24.0, bottom: 0.0, left: 24.0 })
+        .width(Length::Fill)
+        .style(move |_t| style::app_bg(&cc));
+    Some(strip.into())
+}
+
 fn screen<'a>(app: &'a App) -> El<'a> {
     if let Some(overlay) = issues::overlay(app) {
         return overlay;
@@ -376,7 +456,7 @@ fn screen<'a>(app: &'a App) -> El<'a> {
     if let Some(overlay) = pulls::overlay(app) {
         return overlay;
     }
-    match &app.route {
+    let body = match &app.route {
         Route::Dashboard => dashboard::view(app),
         Route::Activity => activity::view(app),
         Route::Notifications => notifications::view(app),
@@ -406,6 +486,16 @@ fn screen<'a>(app: &'a App) -> El<'a> {
         Route::Ports => ports::view(app),
         Route::Editor => editor::view(app),
         Route::Settings => settings::view(app),
+    };
+    if let Some(tabs) = hub_tabs(app) {
+        Column::new()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .push(tabs)
+            .push(container(body).width(Length::Fill).height(Length::Fill))
+            .into()
+    } else {
+        body
     }
 }
 

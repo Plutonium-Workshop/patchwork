@@ -4,7 +4,7 @@
 use crate::auth::Secret;
 use crate::cloudflare::{
     AnalyticsRange, CloudflareAccount, CloudflareClient, CloudflareTunnel, CloudflareZone, DnsRecord,
-    PagesDeployment, PagesProject, WorkerDeployment, WorkerScript,
+    DnsRecordInput, PagesDeployment, PagesProject, TunnelRouteGroup, WorkerDeployment, WorkerScript,
 };
 use crate::config::{AccentChoice, MergeMethod, Settings, ThemeChoice};
 use crate::db::{
@@ -17,6 +17,7 @@ use crate::github::RateInfo;
 use crate::theme::Colors;
 use iced::widget::text_editor;
 use iced::window;
+pub use crate::review::PendingReviewComment;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -247,6 +248,8 @@ pub enum PendingAction {
     ClearGitHistory,
     DisconnectCloudflare { id: i64, label: String },
     DeleteDnsRecord { zone_id: String, record_id: String, name: String },
+    DeleteDnsRecords { zone_id: String, record_ids: Vec<String> },
+    RollbackCloudflarePagesDeployment { account_id: String, project: String, deployment_id: String },
     DeleteCloudflareWorker { account_id: String, name: String },
     DeleteCloudflarePagesProject { account_id: String, name: String },
     DeleteCloudflareTunnel { account_id: String, tunnel_id: String, name: String },
@@ -262,6 +265,9 @@ pub enum PendingAction {
     ForcePush,
     CloseEditorFile { id: u64 },
     InstallUpdate,
+    UndoLastCommit,
+    LeaveEditor { route: Route },
+    CloseApp,
 }
 
 /// Free-text prompt dialog used for actions that need one value (for example a repository transfer).
@@ -280,6 +286,7 @@ pub struct PromptForm {
 pub enum PromptAction {
     TransferRepo { owner: String, repo: String },
     NewRemote,
+    EditRemote { name: String },
     NewTag,
     InitRepo,
     NewRemoteFile { owner: String, repo: String, branch: String },
@@ -331,6 +338,9 @@ pub struct CloneForm {
     pub url: String,
     pub dest_dir: String,
     pub folder_name: String,
+    pub branch: String,
+    pub depth: String,
+    pub submodules: bool,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -517,6 +527,9 @@ pub enum ModalMsg {
     PullSubmit,
     CloneUrl(String),
     CloneDest(String),
+    CloneBranch(String),
+    CloneDepth(String),
+    CloneSubmodules(bool),
     CloneSubmit,
     BranchName(String),
     BranchCheckout(bool),
@@ -566,6 +579,14 @@ pub enum ModalMsg {
     VariableSubmit,
     PromptValue(String),
     PromptSubmit,
+    ComposerAction(text_editor::Action),
+    ComposerPreview(bool),
+    ComposerHeight(f32),
+    ComposerAttach,
+    ComposerFilePicked(Option<PathBuf>),
+    ComposerFileDropped(PathBuf),
+    ComposerHover(bool),
+    ComposerRemoveAttachment(usize),
     IssueTemplatesLoaded(Result<Vec<(String, String, String)>, String>),
     PullTemplateLoaded(Result<Option<String>, String>),
     PullBranchesLoaded(Result<(Vec<String>, String), String>),
@@ -656,11 +677,13 @@ pub struct PaletteState {
     pub open: bool,
     pub query: String,
     pub selected: usize,
+    /// True while the palette is in Ctrl+P quick-open mode (repos, branches, settings).
+    pub quick_open: bool,
 }
 
 impl Default for PaletteState {
     fn default() -> Self {
-        PaletteState { open: false, query: String::new(), selected: 0 }
+        PaletteState { open: false, query: String::new(), selected: 0, quick_open: false }
     }
 }
 
@@ -712,6 +735,7 @@ pub enum TutorialMsg {
 #[derive(Clone, Debug)]
 pub enum PaletteMsg {
     Open,
+    OpenQuick,
     Close,
     Query(String),
     Select(usize),
@@ -727,6 +751,8 @@ pub enum CommandId {
     Refresh,
     ToggleSidebar,
     OpenPalette,
+    QuickOpen,
+    SwitchBranch(String),
     NewTerminal,
     TerminalInRepo,
     OpenSettingsSection(SettingsSection),
@@ -751,6 +777,9 @@ pub enum CommandId {
     OpenCurrentInEditor,
     OpenCurrentInTerminal,
     SaveEditorFile,
+    SaveAllEditorFiles,
+    EditorGoToLine,
+    ToggleEditorPreview,
     CloseEditorFile,
     OpenFileDialog,
     CheckUpdates,
@@ -784,6 +813,16 @@ pub struct UpdateState {
 impl Default for UpdateState {
     fn default() -> Self {
         UpdateState { checking: false, result: None, last_checked: None, downloading: false, downloaded_path: None, installing: false }
+    }
+}
+
+impl UpdateState {
+    /// The newer release reported by the last successful check, when one is available.
+    pub fn available_update(&self) -> Option<&UpdateInfo> {
+        match &self.result {
+            Some(Ok(Some(info))) => Some(info),
+            _ => None,
+        }
     }
 }
 
@@ -996,6 +1035,28 @@ pub struct RepoEditForm {
     pub initialized: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ProjectFieldEdit {
+    pub project_id: String,
+    pub item_id: String,
+    pub field_id: String,
+    pub field_name: String,
+    pub data_type: String,
+    pub options: Vec<ProjectFieldOption>,
+    pub value: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProjectAddState {
+    pub project_id: String,
+    pub candidates: Load<Vec<ProjectItemCandidate>>,
+    pub selected: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Default)]
 pub struct RemoteRepoState {
     pub owner: String,
@@ -1020,6 +1081,10 @@ pub struct RemoteRepoState {
     pub releases: Load<Vec<Release>>,
     pub release_action_busy: bool,
     pub projects: Load<Vec<ProjectV2>>,
+    pub project_edit: Option<ProjectFieldEdit>,
+    pub project_add: Option<ProjectAddState>,
+    pub project_busy: bool,
+    pub project_error: Option<String>,
     pub collaborators: Load<Vec<Collaborator>>,
     pub webhooks: Load<Vec<Webhook>>,
     pub deploy_keys: Load<Vec<DeployKey>>,
@@ -1074,6 +1139,19 @@ pub enum RemoteMsg {
     DownloadReleaseAsset { url: String, name: String },
     ReleaseAssetActionDone(Result<String, String>),
     ProjectsLoaded(Result<Vec<ProjectV2>, String>),
+    ProjectAddStart(String),
+    ProjectAddCancel,
+    ProjectAddSelect(String),
+    ProjectAddSubmit,
+    ProjectCandidatesLoaded { project_id: String, result: Result<Vec<ProjectItemCandidate>, String> },
+    ProjectEditField(ProjectFieldEdit),
+    ProjectEditValue(String),
+    ProjectEditCancel,
+    ProjectEditSubmit,
+    ProjectMoveStatus { project_id: String, item_id: String, option_id: String },
+    ProjectAddDone(Result<String, String>),
+    ProjectEditDone(Result<String, String>),
+    ProjectMoveDone(Result<String, String>),
     CollaboratorsLoaded(Result<Vec<Collaborator>, String>),
     WebhooksLoaded(Result<Vec<Webhook>, String>),
     KeysLoaded(Result<Vec<DeployKey>, String>),
@@ -1265,14 +1343,35 @@ impl PullTab {
     }
 }
 
-#[derive(Clone, Debug)]
 pub struct InlineCommentForm {
     pub path: String,
     pub line: u64,
     pub side: String,
     pub body: String,
+    pub start_line_input: String,
+    pub suggestion: bool,
+    /// Starting content of the clicked line, used when pre-filling a suggestion.
+    pub line_text: String,
+    pub content: text_editor::Content,
     pub busy: bool,
     pub error: Option<String>,
+}
+
+impl InlineCommentForm {
+    pub fn new(path: String, line: u64, side: String, line_text: String, body: String, suggestion: bool) -> Self {
+        InlineCommentForm {
+            path,
+            line,
+            side,
+            body: body.clone(),
+            start_line_input: String::new(),
+            suggestion,
+            line_text,
+            content: text_editor::Content::with_text(&body),
+            busy: false,
+            error: None,
+        }
+    }
 }
 
 pub struct PullViewState {
@@ -1283,7 +1382,9 @@ pub struct PullViewState {
     pub tab: PullTab,
     pub comment_text: String,
     pub review_body: String,
+    pub review_content: text_editor::Content,
     pub review_event: String,
+    pub pending_review: Vec<PendingReviewComment>,
     pub inline: Option<InlineCommentForm>,
     pub reply_to: Option<(i64, String)>,
     pub threads: Load<Vec<ReviewThread>>,
@@ -1310,7 +1411,9 @@ impl PullViewState {
             tab: PullTab::Conversation,
             comment_text: String::new(),
             review_body: String::new(),
+            review_content: text_editor::Content::new(),
             review_event: "COMMENT".into(),
+            pending_review: Vec::new(),
             inline: None,
             reply_to: None,
             threads: Load::Loading,
@@ -1343,10 +1446,19 @@ pub enum PullMsg {
     CommentText(String),
     SubmitComment,
     ReviewBody(String),
+    ReviewAction(text_editor::Action),
     SetReviewEvent(String),
     SubmitReview,
+    ReviewSubmitted { key: String, message: Result<String, String> },
     OpenInline { path: String, line: u64, side: String },
+    OpenInlineSuggestion { path: String, line: u64, side: String, line_text: String },
     InlineBody(String),
+    InlineAction(text_editor::Action),
+    InlineStartLine(String),
+    ToggleInlineSuggestion,
+    QueueInline,
+    RemovePendingComment(usize),
+    DiscardPendingReview,
     CancelInline,
     SubmitInline,
     ReplyStart(i64, String, String), // comment_id, author hint, body prefix? store body in reply_to tuple
@@ -1509,6 +1621,23 @@ pub enum PullsMsg {
 // ---------- Actions ----------
 
 #[derive(Clone, Debug, Default)]
+pub struct WorkflowInputValue {
+    pub def: WorkflowInputDef,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DispatchForm {
+    pub workflow_id: i64,
+    pub workflow_name: String,
+    pub ref_name: String,
+    pub inputs: Vec<WorkflowInputValue>,
+    pub loading: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct RunDetailState {
     pub owner: String,
     pub repo: String,
@@ -1517,6 +1646,9 @@ pub struct RunDetailState {
     pub jobs: Load<Vec<WorkflowJob>>,
     pub selected_job: Option<i64>,
     pub logs: Load<String>,
+    pub logs_updated: Option<Instant>,
+    pub artifacts: Load<Vec<WorkflowArtifact>>,
+    pub artifact_busy: Option<i64>,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -1531,6 +1663,7 @@ pub struct ActionsState {
     pub branch_filter: String,
     pub page: u32,
     pub run_detail: Option<RunDetailState>,
+    pub dispatch: Option<DispatchForm>,
     pub recent_repos: Vec<RecentRepo>,
 }
 
@@ -1546,6 +1679,7 @@ impl Default for ActionsState {
             branch_filter: String::new(),
             page: 1,
             run_detail: None,
+            dispatch: None,
             recent_repos: Vec::new(),
         }
     }
@@ -1575,6 +1709,17 @@ pub enum ActionsMsg {
     JobsLoaded(Result<Vec<WorkflowJob>, String>),
     SelectJob(i64),
     LogsLoaded(Result<String, String>),
+    ArtifactsLoaded(Result<Vec<WorkflowArtifact>, String>),
+    DownloadArtifact { id: i64, name: String },
+    ArtifactDownloadDone(Result<String, String>),
+    StartDispatch(i64),
+    CloseDispatch,
+    DispatchInputsLoaded { workflow_id: i64, result: Result<(Vec<WorkflowInputDef>, String), String> },
+    DispatchRef(String),
+    DispatchInputValue { index: usize, value: String },
+    DispatchInputBool { index: usize, value: bool },
+    SubmitDispatch,
+    DispatchDone(Result<String, String>),
     CancelRun,
     RerunRun,
     RerunFailed,
@@ -1972,6 +2117,7 @@ pub enum LocalMsg {
     AddExisting,
     AddExistingPicked(Result<String, String>),
     InitRepo { path: String, name: String, branch: String },
+    InitDialog,
     InitDone { path: PathBuf, result: Result<String, String> },
     CloneDialog { url: String, name: String },
     ShowCloneDialog,
@@ -2016,10 +2162,16 @@ pub enum LocalMsg {
     PushBranch(String),
     CompareBranch { base: String, head: String },
     MergeBranch(String),
+    RebaseBranch(String),
+    CherryPickCommit { path: String, sha: String },
+    RevertCommit { path: String, sha: String },
     MergeSource(String),
     PublishBranch,
     AbortOperation,
     ContinueRebase,
+    ContinueCherryPick,
+    ContinueRevert,
+    UndoLastCommit,
     ResolveConflict { path: String, use_theirs: bool },
     MarkResolved(String),
     ContinueMerge,
@@ -2038,9 +2190,12 @@ pub enum LocalMsg {
     RelocateRepo(String),
     RelocatePicked { old_path: String, result: Result<String, String> },
     NewRemote { name: String, url: String },
+    NewRemoteDialog,
+    EditRemoteDialog { name: String, url: String },
     RemoveRemote(String),
     SetRemoteUrl { name: String, url: String },
     NewTag { name: String, message: String },
+    NewTagDialog,
     DeleteTag(String),
     IdentityName(String),
     IdentityEmail(String),
@@ -2177,6 +2332,12 @@ pub enum CompareMsg {
 
 // ---------- Workspace ----------
 
+#[derive(Clone, Debug)]
+pub struct WorkspaceBatchResult {
+    pub repo: String,
+    pub result: Result<String, String>,
+}
+
 #[derive(Default)]
 pub struct WorkspaceState {
     pub list: Vec<Workspace>,
@@ -2185,6 +2346,10 @@ pub struct WorkspaceState {
     pub statuses: HashMap<String, Load<RepoStatus>>,
     pub shell_override: String,
     pub editor_override: String,
+    /// Saved command run across every repository in the active workspace.
+    pub command: String,
+    pub batch_busy: bool,
+    pub batch_results: Vec<WorkspaceBatchResult>,
     pub settings_loaded_for: Option<i64>,
     pub loaded_once: bool,
 }
@@ -2205,7 +2370,14 @@ pub enum WorkspaceMsg {
     OpenRepo(String),
     ShellOverride(String),
     EditorOverride(String),
+    CommandChanged(String),
     SaveSettings,
+    BatchFetchAll,
+    BatchPullAll,
+    BatchRunCommand,
+    BatchOpenEditor,
+    BatchOpenTerminal,
+    BatchDone { action: String, results: Vec<WorkspaceBatchResult> },
     NewTerminal(String),
     OpenHistory(String),
     OpenCompare(String),
@@ -2219,6 +2391,12 @@ pub struct TerminalUiState {
     pub cwd: PathBuf,
     pub show_shells: bool,
     pub last_size: (u16, u16),
+    pub search_open: bool,
+    pub search_query: String,
+    pub search_results: Vec<(usize, String)>,
+    pub search_index: usize,
+    /// Visible terminal rows selected with two clicks: inclusive `(start, end)`.
+    pub selection: Option<(u16, u16)>,
 }
 
 impl Default for TerminalUiState {
@@ -2229,6 +2407,11 @@ impl Default for TerminalUiState {
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             show_shells: false,
             last_size: (24, 100),
+            search_open: false,
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_index: 0,
+            selection: None,
         }
     }
 }
@@ -2245,6 +2428,14 @@ pub enum TerminalMsg {
     Exited(u64),
     SetCwd(PathBuf),
     ToggleShellMenu,
+    ToggleSearch,
+    SearchQuery(String),
+    SearchNext,
+    SearchPrev,
+    CloseSearch,
+    SelectRow { session: u64, row: u16 },
+    ClearSelection,
+    CopySelection,
 }
 
 // ---------- Editor ----------
@@ -2286,7 +2477,13 @@ pub struct EditorState {
     pub find_matches: Vec<(usize, String)>,
     pub status: Option<(String, Instant)>,
     pub saving: bool,
+    pub pending_saves: usize,
     pub pending_remote: Option<RemoteTarget>,
+    pub markdown_preview: bool,
+    pub goto_open: bool,
+    pub goto_line: String,
+    /// Allows one route change or window close while the unsaved-files guard is active.
+    pub bypass_leave_guard: bool,
 }
 
 impl Default for EditorState {
@@ -2301,7 +2498,12 @@ impl Default for EditorState {
             find_matches: Vec::new(),
             status: None,
             saving: false,
+            pending_saves: 0,
             pending_remote: None,
+            markdown_preview: true,
+            goto_open: false,
+            goto_line: String::new(),
+            bypass_leave_guard: false,
         }
     }
 }
@@ -2332,13 +2534,20 @@ pub enum EditorMsg {
     OpenRemote { owner: String, repo: String, path: String, branch: String },
     RemoteLoaded { path: String, result: Result<(String, String), String> },
     SaveActive,
-    LocalSaved { path: PathBuf, result: Result<String, String> },
-    RemoteSaved { path: String, result: Result<String, String> },
+    SaveAll,
+    LocalSaved { id: u64, path: PathBuf, text: String, result: Result<String, String> },
+    RemoteSaved { id: u64, path: String, text: String, result: Result<String, String> },
     ToggleFind,
     FindQuery(String),
     ReplaceQuery(String),
     ReplaceAll,
     CloseFind,
+    InsertTab,
+    ToggleMarkdownPreview,
+    ToggleGoto,
+    GotoLine(String),
+    GotoLineSubmit,
+    CloseGoto,
     ReloadActive,
     StatusExpired,
 }
@@ -2448,6 +2657,8 @@ pub enum SettingsMsg {
     SetMergeMethod(MergeMethod),
     SetConfirmDiscard(bool),
     SetExternalEditor(String),
+    SetGitIdentityName(String),
+    SetGitIdentityEmail(String),
     SetNotificationsEnabled(bool),
     SetNotificationPoll(u64),
     SetAutoFetch(u64),
@@ -2478,6 +2689,7 @@ pub enum SettingsMsg {
 #[derive(Clone, Debug)]
 pub enum UpdateMsg {
     Checked(Result<Option<UpdateInfo>, String>),
+    BackgroundChecked(Result<Option<UpdateInfo>, String>),
     Downloaded(Result<String, String>),
     InstallStarted(Result<String, String>),
     OpenRelease,
@@ -2806,6 +3018,52 @@ pub struct DnsForm {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct DnsExportForm {
+    pub open: bool,
+    pub text: String,
+    pub file_name: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+pub struct DnsImportForm {
+    pub open: bool,
+    pub source_name: String,
+    pub text: String,
+    pub editor: text_editor::Content,
+    pub preview: Vec<DnsRecordInput>,
+    pub warnings: Vec<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl Default for DnsImportForm {
+    fn default() -> Self {
+        DnsImportForm {
+            open: false,
+            source_name: String::new(),
+            text: String::new(),
+            editor: text_editor::Content::new(),
+            preview: Vec::new(),
+            warnings: Vec::new(),
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+impl DnsImportForm {
+    pub fn set_text(&mut self, source_name: String, text: String) {
+        self.source_name = source_name;
+        self.text = text.clone();
+        self.editor = text_editor::Content::with_text(&text);
+        self.preview.clear();
+        self.warnings.clear();
+        self.error = None;
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct CloudflareConnectForm {
     pub label: String,
     pub token: String,
@@ -2827,6 +3085,9 @@ pub struct CloudflareState {
     pub dns_query: String,
     pub dns_type: String,
     pub dns_form: DnsForm,
+    pub dns_selected: Vec<String>,
+    pub dns_import: DnsImportForm,
+    pub dns_export: DnsExportForm,
     pub workers: Load<Vec<WorkerScript>>,
     pub worker_query: String,
     pub selected_worker: Option<String>,
@@ -2839,6 +3100,7 @@ pub struct CloudflareState {
     pub tunnel_query: String,
     pub selected_tunnel: Option<String>,
     pub tunnel_config: Load<serde_json::Value>,
+    pub tunnel_routes: Load<Vec<TunnelRouteGroup>>,
     pub analytics: Load<AnalyticsRange>,
     pub analytics_days: u32,
     pub analytics_zone: Option<String>,
@@ -2866,6 +3128,9 @@ impl Default for CloudflareState {
             dns_query: String::new(),
             dns_type: "All".into(),
             dns_form: DnsForm { rtype: "A".into(), ttl: "1".into(), ..DnsForm::default() },
+            dns_selected: Vec::new(),
+            dns_import: DnsImportForm::default(),
+            dns_export: DnsExportForm::default(),
             workers: Load::Idle,
             worker_query: String::new(),
             selected_worker: None,
@@ -2878,6 +3143,7 @@ impl Default for CloudflareState {
             tunnel_query: String::new(),
             selected_tunnel: None,
             tunnel_config: Load::Idle,
+            tunnel_routes: Load::Idle,
             analytics: Load::Idle,
             analytics_days: 7,
             analytics_zone: None,
@@ -2926,6 +3192,21 @@ pub enum CloudflareMsg {
     DnsSaved(Result<String, String>),
     DeleteDnsRecord(String),
     ToggleDnsProxy { record: DnsRecord },
+    DnsToggleSelect(String),
+    DnsSelectAll(bool),
+    DnsBulkProxy(bool),
+    DnsBulkDelete,
+    DnsExportOpen,
+    DnsExportClose,
+    DnsExportSave,
+    DnsExportSaved(Result<String, String>),
+    DnsImportOpen,
+    DnsImportClose,
+    DnsImportAction(text_editor::Action),
+    DnsImportPickFile,
+    DnsImportFilePicked(Result<Option<(String, String)>, String>),
+    DnsImportSubmit,
+    DnsImportDone(Result<String, String>),
     WorkersLoaded(Result<Vec<WorkerScript>, String>),
     WorkersQuery(String),
     SelectWorker(String),
@@ -2936,11 +3217,14 @@ pub enum CloudflareMsg {
     SelectPages(String),
     PagesDeploymentsLoaded { project: String, result: Result<Vec<PagesDeployment>, String> },
     RetryPagesDeployment { project: String, deployment_id: String },
+    RollbackPagesDeployment { project: String, deployment_id: String },
     DeletePagesProject(String),
     TunnelsLoaded(Result<Vec<CloudflareTunnel>, String>),
     TunnelsQuery(String),
     SelectTunnel(String),
     TunnelConfigLoaded { tunnel_id: String, result: Result<serde_json::Value, String> },
+    TunnelRoutesRefresh,
+    TunnelRoutesLoaded(Result<Vec<TunnelRouteGroup>, String>),
     DeleteTunnel { id: String, name: String },
     AnalyticsLoaded { zone_id: String, result: Result<AnalyticsRange, String> },
     AnalyticsDays(u32),

@@ -350,6 +350,7 @@ fn local_branch_row<'a>(c: &Colors, b: &BranchInfo, current: &str) -> El<'a> {
             .push(ui::btn_sm(c, "Track", Some(lmsg(LocalMsg::TrackDialog(b.name.clone()))), ButtonKind::Ghost))
             .push(ui::btn_sm(c, "Rename", Some(lmsg(LocalMsg::RenameBranchDialog(b.name.clone()))), ButtonKind::Ghost))
             .push(ui::btn_sm(c, "Merge", Some(lmsg(LocalMsg::MergeBranch(b.name.clone()))), ButtonKind::Ghost))
+            .push(ui::btn_sm(c, "Rebase", Some(lmsg(LocalMsg::RebaseBranch(b.name.clone()))), ButtonKind::Ghost))
             .push(ui::btn_sm(c, "Delete", Some(lmsg(LocalMsg::DeleteBranch { name: b.name.clone(), force: false })), ButtonKind::Ghost))
             .push(ui::btn_sm(c, "Force delete", Some(lmsg(LocalMsg::DeleteBranch { name: b.name.clone(), force: true })), ButtonKind::Danger));
     }

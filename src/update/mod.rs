@@ -32,6 +32,20 @@ pub(crate) fn api_err(e: crate::github::ApiError) -> String {
     e.user_message()
 }
 
+/// Background update checks run at most once per day.
+const BACKGROUND_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// True when no update check has run yet, or the 24-hour interval has elapsed.
+fn background_update_due(last: Option<Instant>, now: Instant) -> bool {
+    last.map(|t| now.duration_since(t) >= BACKGROUND_UPDATE_INTERVAL)
+        .unwrap_or(true)
+}
+
+/// Palette groups shown by Ctrl+P quick open: repositories, branches and settings.
+fn palette_group_in_quick_open(group: &str) -> bool {
+    matches!(group, "Repositories" | "Local repositories" | "Branches" | "Settings")
+}
+
 impl App {
     // ---------- Ticks & periodic work ----------
 
@@ -138,14 +152,30 @@ impl App {
             }
         }
 
-        // Auto-refresh the running workflow view while it is open.
+        // Background update check: once after startup, then once every 24 hours while open.
+        // Failures stay silent; a newer release only shows the title-bar update button.
+        if !self.update.checking
+            && !self.update.downloading
+            && !self.update.installing
+            && background_update_due(self.last_update_check, now)
+        {
+            self.last_update_check = Some(now);
+            tasks.push(self.check_updates_task_silent());
+        }
+
+        // Auto-refresh the workflow view (and live logs) while the run or the selected job is active.
         if let Some(detail) = &self.actions.run_detail {
-            let active = detail
+            let run_active = detail
                 .run
                 .ready()
                 .map(|r| r.status.as_deref().map(|s| s != "completed").unwrap_or(false))
                 .unwrap_or(false);
-            if active && self.tick_count % 20 == 0 {
+            let job_active = detail
+                .selected_job
+                .and_then(|id| detail.jobs.ready().and_then(|jobs| jobs.iter().find(|j| j.id == id)))
+                .map(|j| j.status.as_deref().map(|s| s != "completed").unwrap_or(false))
+                .unwrap_or(false);
+            if (run_active || job_active) && self.tick_count % 20 == 0 {
                 tasks.push(self.update_actions(ActionsMsg::RefreshRun));
             }
         }
@@ -179,7 +209,36 @@ impl App {
 
     pub(crate) fn handle_window_event(&mut self, _id: window::Id, event: window::Event) -> Task<Message> {
         match event {
+            window::Event::FileHovered(_) => {
+                if matches!(self.modal, Some(Modal::NewIssue(_)) | Some(Modal::NewPull(_))) {
+                    return self.update_modal(ModalMsg::ComposerHover(true));
+                }
+                Task::none()
+            }
+            window::Event::FileDropped(path) => {
+                if matches!(self.modal, Some(Modal::NewIssue(_)) | Some(Modal::NewPull(_))) {
+                    return self.update_modal(ModalMsg::ComposerFileDropped(path));
+                }
+                Task::none()
+            }
+            window::Event::FilesHoveredLeft => {
+                if matches!(self.modal, Some(Modal::NewIssue(_)) | Some(Modal::NewPull(_))) {
+                    return self.update_modal(ModalMsg::ComposerHover(false));
+                }
+                Task::none()
+            }
             window::Event::CloseRequested => {
+                if !self.editor.bypass_leave_guard && self.editor.files.iter().any(|f| f.is_dirty()) {
+                    self.confirm(
+                        "Close Patchwork with unsaved changes?",
+                        "One or more editor files have unsaved changes. Save them before closing, or close without saving.",
+                        "Close without saving",
+                        true,
+                        PendingAction::CloseApp,
+                    );
+                    return Task::none();
+                }
+                self.editor.bypass_leave_guard = false;
                 self.save_settings();
                 crate::clone::cancel();
                 self.terminal_ui.focused = false;
@@ -264,6 +323,12 @@ impl App {
 
         // 3. Command palette navigation.
         if self.palette.open {
+            if ctrl && !shift && !alt && name == "p" {
+                return self.update_palette(PaletteMsg::OpenQuick);
+            }
+            if ctrl && !shift && !alt && name == "k" {
+                return self.update_palette(PaletteMsg::Open);
+            }
             match name.as_str() {
                 "escape" => return self.update_palette(PaletteMsg::Close),
                 "arrowdown" => return self.update_palette(PaletteMsg::MoveDown),
@@ -293,17 +358,33 @@ impl App {
         }
 
         // 6. Terminal focused: send the key to the PTY.
+        if matches!(self.route, Route::Terminal)
+            && self.terminal_ui.search_open
+            && name == "escape"
+            && !ctrl
+            && !alt
+            && !self.terminal_ui.focused
+        {
+            return self.update_terminal_ui(TerminalMsg::CloseSearch);
+        }
         if self.terminal_ui.focused && matches!(self.route, Route::Terminal) {
             if let Some(session_id) = self.terminal_ui.active {
-                // Ctrl+Shift+C / Ctrl+Shift+V copy & paste.
+                // Ctrl+Shift+C copies the selected rows, or the visible screen when nothing is selected.
                 if ctrl && shift && name == "c" {
-                    let copied = self.terminals.get(session_id).map(|s| s.with_screen(|sc| sc.contents())).unwrap_or_default();
-                    if !copied.trim().is_empty() {
-                        if arboard::Clipboard::new().and_then(|mut c| c.set_text(copied)).is_ok() {
-                            self.toast(BadgeKind::Info, "Copied terminal text.");
+                    if self.terminal_ui.selection.is_some() {
+                        self.copy_terminal_selection(session_id);
+                    } else {
+                        let copied = self.terminals.get(session_id).map(|s| s.with_screen(|sc| sc.contents())).unwrap_or_default();
+                        if !copied.trim().is_empty() {
+                            if arboard::Clipboard::new().and_then(|mut c| c.set_text(copied)).is_ok() {
+                                self.toast(BadgeKind::Info, "Copied terminal screen text.");
+                            }
                         }
                     }
                     return Task::none();
+                }
+                if ctrl && shift && name == "f" {
+                    return self.update_terminal_ui(TerminalMsg::ToggleSearch);
                 }
                 if ctrl && shift && name == "v" {
                     if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -337,11 +418,26 @@ impl App {
         }
         // Editor-specific bindings act only while the editor route is visible.
         if matches!(self.route, Route::Editor) {
+            if name == "tab" && !ctrl && !alt && !shift && !self.editor.find_open && !self.editor.goto_open {
+                return self.update_editor(EditorMsg::InsertTab);
+            }
             if binding_hit(&self.settings, "save_file", &name, ctrl, shift, alt) {
                 return self.update_editor(EditorMsg::SaveActive);
             }
+            if binding_hit(&self.settings, "save_all_files", &name, ctrl, shift, alt) {
+                return self.update_editor(EditorMsg::SaveAll);
+            }
             if binding_hit(&self.settings, "find_in_file", &name, ctrl, shift, alt) {
                 return self.update_editor(EditorMsg::ToggleFind);
+            }
+            if binding_hit(&self.settings, "goto_line", &name, ctrl, shift, alt) {
+                return self.update_editor(EditorMsg::ToggleGoto);
+            }
+            if self.editor.goto_open && name == "enter" && !ctrl && !alt {
+                return self.update_editor(EditorMsg::GotoLineSubmit);
+            }
+            if name == "escape" && self.editor.goto_open {
+                return self.update_editor(EditorMsg::CloseGoto);
             }
             if name == "escape" && self.editor.find_open {
                 return self.update_editor(EditorMsg::CloseFind);
@@ -350,7 +446,7 @@ impl App {
 
         if ctrl || alt {
             for (action, _) in DEFAULT_SHORTCUTS {
-                if matches!(*action, "save_file" | "find_in_file") {
+                if matches!(*action, "save_file" | "save_all_files" | "find_in_file" | "goto_line") {
                     continue;
                 }
                 if binding_hit(&self.settings, action, &name, ctrl, shift, alt) {
@@ -366,7 +462,11 @@ impl App {
     // ---------- Palette ----------
 
     pub(crate) fn filtered_palette(&self) -> Vec<PaletteEntry> {
-        let entries = self.palette_entries();
+        let entries: Vec<PaletteEntry> = self
+            .palette_entries()
+            .into_iter()
+            .filter(|e| !self.palette.quick_open || palette_group_in_quick_open(e.group))
+            .collect();
         let q = self.palette.query.trim();
         if q.is_empty() {
             return entries.into_iter().take(80).collect();
@@ -385,15 +485,35 @@ impl App {
         scored.into_iter().take(60).map(|(_, e)| e).collect()
     }
 
+    fn open_palette(&mut self, quick_open: bool) -> Task<Message> {
+        self.palette.open = true;
+        self.palette.quick_open = quick_open;
+        self.palette.query.clear();
+        self.palette.selected = 0;
+        self.anim.begin_palette();
+        let mut tasks: Vec<Task<Message>> = vec![iced::widget::text_input::focus(
+            iced::widget::text_input::Id::new("patchwork-palette-query"),
+        )];
+        // Quick open lists the current repository's branches. Load them on demand so the list
+        // is useful even when the Local screen was not opened in this session.
+        if let Some(cur) = self.local.current.clone() {
+            if matches!(self.local.branches, Load::Idle | Load::Failed(_)) {
+                self.local.branches = Load::Loading;
+                let path = cur.path;
+                tasks.push(local::git_task(
+                    path,
+                    |g| g.branches().map_err(|e| e.to_string()),
+                    |r| Message::Local(LocalMsg::BranchesLoaded(r)),
+                ));
+            }
+        }
+        Task::batch(tasks)
+    }
+
     pub(crate) fn update_palette(&mut self, msg: PaletteMsg) -> Task<Message> {
         match msg {
-            PaletteMsg::Open => {
-                self.palette.open = true;
-                self.palette.query.clear();
-                self.palette.selected = 0;
-                self.anim.begin_palette();
-                Task::none()
-            }
+            PaletteMsg::Open => self.open_palette(false),
+            PaletteMsg::OpenQuick => self.open_palette(true),
             PaletteMsg::Close => {
                 self.close_palette_animated();
                 Task::none()
@@ -509,6 +629,8 @@ impl App {
                 Task::none()
             }
             CommandId::OpenPalette => self.update_palette(PaletteMsg::Open),
+            CommandId::QuickOpen => self.update_palette(PaletteMsg::OpenQuick),
+            CommandId::SwitchBranch(name) => self.update_local(LocalMsg::SwitchBranch(name)),
             CommandId::NewTerminal => {
                 let nav = self.navigate(Route::Terminal);
                 let new = self.update_terminal_ui(TerminalMsg::New);
@@ -574,6 +696,9 @@ impl App {
             CommandId::OpenCurrentInEditor => self.update_local(LocalMsg::OpenInEditor),
             CommandId::OpenCurrentInTerminal => self.update_local(LocalMsg::OpenInTerminal),
             CommandId::SaveEditorFile => self.update_editor(EditorMsg::SaveActive),
+            CommandId::SaveAllEditorFiles => self.update_editor(EditorMsg::SaveAll),
+            CommandId::EditorGoToLine => self.update_editor(EditorMsg::ToggleGoto),
+            CommandId::ToggleEditorPreview => self.update_editor(EditorMsg::ToggleMarkdownPreview),
             CommandId::CloseEditorFile => match self.editor.active {
                 Some(id) => self.update_editor(EditorMsg::Close(id)),
                 None => Task::none(),
@@ -723,6 +848,7 @@ pub(crate) fn binding_hit(settings: &crate::config::Settings, action: &str, key:
 pub(crate) fn shortcut_command(action: &str) -> Option<CommandId> {
     Some(match action {
         "open_palette" => CommandId::OpenPalette,
+        "quick_open" => CommandId::QuickOpen,
         "show_shortcuts" => CommandId::OpenSettingsSection(SettingsSection::Shortcuts),
         "toggle_sidebar" => CommandId::ToggleSidebar,
         "open_settings" => CommandId::Navigate(Route::Settings),
@@ -746,8 +872,34 @@ pub(crate) fn shortcut_command(action: &str) -> Option<CommandId> {
         "local_pull" => CommandId::LocalPull,
         "local_push" => CommandId::LocalPush,
         "new_branch" => CommandId::NewBranchDialog,
+        "save_all_files" => CommandId::SaveAllEditorFiles,
+        "goto_line" => CommandId::EditorGoToLine,
         "command_line" => CommandId::TerminalInRepo,
         _ => return None,
     })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_update_check_runs_once_then_every_24_hours() {
+        let start = Instant::now();
+        assert!(background_update_due(None, start));
+        assert!(!background_update_due(Some(start), start + Duration::from_secs(60)));
+        assert!(!background_update_due(Some(start), start + Duration::from_secs(23 * 60 * 60)));
+        assert!(background_update_due(Some(start), start + Duration::from_secs(24 * 60 * 60)));
+    }
+
+    #[test]
+    fn quick_open_groups_keep_repos_branches_and_settings() {
+        assert!(palette_group_in_quick_open("Repositories"));
+        assert!(palette_group_in_quick_open("Local repositories"));
+        assert!(palette_group_in_quick_open("Branches"));
+        assert!(palette_group_in_quick_open("Settings"));
+        assert!(!palette_group_in_quick_open("Actions"));
+        assert!(!palette_group_in_quick_open("Appearance"));
+    }
+}

@@ -44,7 +44,7 @@ MinVersion=10.0.17763
 
 OutputDir=..\dist
 OutputBaseFilename=Patchwork-Setup-{#MyAppVersion}
-SetupIconFile=..\assets\icon.ico
+SetupIconFile=..\brandkit\app-icons\patchwork.ico
 UninstallDisplayIcon={app}\icon.ico
 UninstallDisplayName={#MyAppName}
 Compression=lzma2
@@ -65,7 +65,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\brandkit\app-icons\patchwork.ico"; DestDir: "{app}"; DestName: "icon.ico"; Flags: ignoreversion
 Source: "..\assets\icons\fontawesome\LICENSE.txt"; DestDir: "{app}\assets\icons\fontawesome"; Flags: ignoreversion
 
 [Icons]

@@ -10,7 +10,7 @@ use crate::message::Message;
 use crate::state::{CommandId, TerminalMsg};
 use crate::terminal::TerminalSession;
 use crate::theme::Colors;
-use crate::ui::common::{self, text, El};
+use crate::ui::common::{self, icons, text, El};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
 use iced::widget::{button, container, mouse_area, Column, Row};
 use iced::{Alignment, Color, Length};
@@ -38,6 +38,13 @@ pub fn view(app: &App) -> El<'_> {
             Some("New terminal"),
             Some(Message::TerminalUi(TerminalMsg::NewInCwd)),
             ButtonKind::Primary,
+        ),
+        common::btn_icon(
+            c,
+            "search",
+            Some("Search scrollback"),
+            Some(Message::TerminalUi(TerminalMsg::ToggleSearch)),
+            if app.terminal_ui.search_open { ButtonKind::Subtle } else { ButtonKind::Secondary },
         ),
         common::btn_icon(
             c,
@@ -117,6 +124,60 @@ pub fn view(app: &App) -> El<'_> {
     }
     content = content.push(tabs_row);
 
+    // ---------- Scrollback search ----------
+    if app.terminal_ui.search_open {
+        let hit_count = app.terminal_ui.search_results.len();
+        let count_label = if app.terminal_ui.search_query.trim().is_empty() {
+            "Type to search scrollback and visible output".to_string()
+        } else if hit_count == 0 {
+            "No matches".to_string()
+        } else {
+            format!("{} of {} match{}", app.terminal_ui.search_index + 1, hit_count, if hit_count == 1 { "" } else { "es" })
+        };
+        let bar = Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(icons::icon("search", 14.0, c.text_muted))
+            .push(container(common::input(c, "Search scrollback", &app.terminal_ui.search_query, |v| {
+                Message::TerminalUi(TerminalMsg::SearchQuery(v))
+            })).width(Length::FillPortion(1)))
+            .push(common::small(c, count_label))
+            .push(common::btn_sm(c, "Previous", if hit_count > 0 { Some(Message::TerminalUi(TerminalMsg::SearchPrev)) } else { None }, ButtonKind::Secondary))
+            .push(common::btn_sm(c, "Next", if hit_count > 0 { Some(Message::TerminalUi(TerminalMsg::SearchNext)) } else { None }, ButtonKind::Secondary))
+            .push(common::btn_sm(c, "Close", Some(Message::TerminalUi(TerminalMsg::CloseSearch)), ButtonKind::Ghost));
+        let mut panel = Column::new().spacing(6).width(Length::Fill).push(bar);
+        if hit_count > 0 {
+            let mut list: Column<'_, Message> = Column::new().spacing(3).width(Length::Fill);
+            let start = app.terminal_ui.search_index.saturating_sub(6);
+            let end = (start + 12).min(hit_count);
+            for (idx, (line_no, line_text)) in app.terminal_ui.search_results[start..end].iter().enumerate() {
+                let active = start + idx == app.terminal_ui.search_index;
+                let mut hit = Row::new().spacing(8).align_y(Alignment::Center);
+                if active {
+                    hit = hit.push(common::badge(c, "Current", BadgeKind::Accent));
+                }
+                hit = hit.push(common::mono(c, format!("L{line_no}"), 11.5));
+                hit = hit.push(
+                    container(text(line_text.clone()).size(12).color(if active { c.text } else { c.text_secondary }).font(common::MONO))
+                        .width(Length::Fill)
+                        .clip(true),
+                );
+                hit = hit.push(common::btn_sm(
+                    c,
+                    "Copy",
+                    Some(Message::Command(CommandId::CopyText(format!("line {line_no}"), line_text.clone()))),
+                    ButtonKind::Ghost,
+                ));
+                list = list.push(hit);
+            }
+            if hit_count > 12 {
+                list = list.push(common::small(c, format!("Showing matches {}-{} of {hit_count}. Use Next and Previous to move through results.", start + 1, end)));
+            }
+            panel = panel.push(list);
+        }
+        content = content.push(common::card(c, panel));
+    }
+
     // ---------- Active session ----------
     let active: Option<&TerminalSession> = active_id.and_then(|id| app.terminals.get(id));
     let Some(session) = active else {
@@ -133,7 +194,10 @@ pub fn view(app: &App) -> El<'_> {
     let (rows, cols) = session.with_screen(|sc| sc.size());
     let screen_text = session.with_screen(|sc| sc.contents());
     let cc = *c;
-    let canvas: El<'_> = session.with_screen(|sc| render_screen(&cc, sc));
+    let font_size = app.settings.terminal_font_size.clamp(9.0, 26.0);
+    let selection = app.terminal_ui.selection;
+    let session_id = session.id;
+    let canvas: El<'_> = session.with_screen(|sc| render_screen(&cc, sc, font_size, session_id, selection));
 
     let canvas = container(mouse_area(canvas).on_press(Message::TerminalUi(TerminalMsg::Focus(session.id))))
         .width(Length::Fill)
@@ -184,6 +248,16 @@ pub fn view(app: &App) -> El<'_> {
             ButtonKind::Secondary,
         ));
     }
+    if selection.is_some() {
+        bar = bar.push(common::btn_icon(
+            c,
+            "copy",
+            Some("Copy selection"),
+            Some(Message::TerminalUi(TerminalMsg::CopySelection)),
+            ButtonKind::Primary,
+        ));
+        bar = bar.push(common::btn_sm(c, "Clear selection", Some(Message::TerminalUi(TerminalMsg::ClearSelection)), ButtonKind::Ghost));
+    }
     if !screen_text.trim().is_empty() {
         bar = bar.push(common::btn_icon(
             c,
@@ -207,9 +281,9 @@ pub fn view(app: &App) -> El<'_> {
     let hint = if !alive {
         "This shell process has ended. Start a new terminal to continue working.".to_string()
     } else if focused {
-        "Keyboard captured: keystrokes go to this terminal. Ctrl+Shift+C copies screen text, Ctrl+Shift+V pastes, Ctrl+Shift+Escape releases the keyboard.".to_string()
+        "Keyboard captured: keystrokes go to this terminal. Ctrl+Shift+C copies the selected rows (or screen), Ctrl+Shift+V pastes, Ctrl+Shift+F searches scrollback, Ctrl+Shift+Escape releases the keyboard. Click one row, then another, to select lines.".to_string()
     } else {
-        "Click the terminal canvas or a session tab to capture the keyboard. Input is sent only while this Terminal screen is open.".to_string()
+        "Click the terminal canvas or a session tab to capture the keyboard. Click one row then another to select lines for copying. Ctrl+Shift+F searches scrollback. Input is sent only while this Terminal screen is open.".to_string()
     };
     content = content.push(common::small(c, hint));
 
@@ -291,7 +365,13 @@ type Run = (String, Color, Color); // (text, foreground, background)
 /// Renders the visible screen grid of `screen` as rows of colored monospace runs.
 /// The cell under the cursor is drawn as a solid accent block unless the program
 /// hid the cursor. Clicking the canvas is wired by the caller to `TerminalMsg::Focus`.
-fn render_screen<'a>(c: &Colors, screen: &vt100::Screen) -> El<'a> {
+fn render_screen<'a>(
+    c: &Colors,
+    screen: &vt100::Screen,
+    font_size: f32,
+    session_id: u64,
+    selection: Option<(u16, u16)>,
+) -> El<'a> {
     let (rows, cols) = screen.size();
     let (cur_row, cur_col) = screen.cursor_position();
     let hide_cursor = screen.hide_cursor();
@@ -299,10 +379,13 @@ fn render_screen<'a>(c: &Colors, screen: &vt100::Screen) -> El<'a> {
     let bg_default = term_bg(c);
     let cursor_bg = c.accent;
     let cursor_fg = bg_default;
+    let sel_bg = c.selection;
+    let sel_range = selection.map(|(a, b)| (a.min(b), a.max(b)));
 
     let mut grid = Column::new().spacing(0).width(Length::Fill);
 
     for r in 0..rows {
+        let row_selected = sel_range.map(|(a, b)| r >= a && r <= b).unwrap_or(false);
         let mut runs: Vec<Run> = Vec::new();
         for col in 0..cols {
             let cell = screen.cell(r, col);
@@ -311,6 +394,9 @@ fn render_screen<'a>(c: &Colors, screen: &vt100::Screen) -> El<'a> {
             let mut bg = cell.map(|cl| vt_color(cl.bgcolor(), bg_default)).unwrap_or(bg_default);
             if cell.map(|cl| cl.inverse()).unwrap_or(false) {
                 std::mem::swap(&mut fg, &mut bg);
+            }
+            if row_selected {
+                bg = sel_bg;
             }
             if !hide_cursor && r == cur_row && col == cur_col {
                 fg = cursor_fg;
@@ -330,7 +416,7 @@ fn render_screen<'a>(c: &Colors, screen: &vt100::Screen) -> El<'a> {
 
         let mut row_widget = Row::new().spacing(0).align_y(Alignment::Center);
         for (txt, fg, bg) in runs {
-            let glyphs = text(txt).size(13.0).font(common::MONO).color(fg);
+            let glyphs = text(txt).size(font_size).font(common::MONO).color(fg);
             if bg != bg_default {
                 row_widget = row_widget.push(container(glyphs).padding(0).style(move |_t| container::Style {
                     background: Some(iced::Background::Color(bg)),
@@ -340,7 +426,11 @@ fn render_screen<'a>(c: &Colors, screen: &vt100::Screen) -> El<'a> {
                 row_widget = row_widget.push(glyphs);
             }
         }
-        grid = grid.push(row_widget);
+        let row_el: El<'a> = row_widget.into();
+        let row_el: El<'a> = mouse_area(row_el)
+            .on_press(Message::TerminalUi(TerminalMsg::SelectRow { session: session_id, row: r }))
+            .into();
+        grid = grid.push(row_el);
     }
 
     grid.into()

@@ -40,6 +40,7 @@ fn local_home<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
     let actions = vec![
         tip(c, icon_btn(c, "refresh", Some(lmsg(LocalMsg::RefreshList)), ButtonKind::Ghost), "Refresh repositories"),
+        btn_icon_sm(c, "plus", "New repository", Some(lmsg(LocalMsg::InitDialog)), ButtonKind::Secondary),
         btn_icon_sm(c, "folder-open", "Add existing", Some(lmsg(LocalMsg::AddExisting)), ButtonKind::Secondary),
         btn_icon_sm(c, "download", "Clone repository", Some(lmsg(LocalMsg::ShowCloneDialog)), ButtonKind::Primary),
     ];
@@ -246,11 +247,13 @@ fn op_banner<'a>(c: &Colors, op: InProgress, conflicts: usize) -> El<'a> {
             top = top.push(btn_sm(c, "Continue rebase", Some(lmsg(LocalMsg::ContinueRebase)), ButtonKind::Primary));
             top = top.push(btn_sm(c, "Abort rebase", Some(lmsg(LocalMsg::AbortOperation)), ButtonKind::Danger));
         }
-        InProgress::CherryPick | InProgress::Revert => {
-            top = top.push(small(
-                c,
-                "Finish or abort a cherry-pick or revert in the integrated terminal (git cherry-pick --continue/--abort, git revert --continue/--abort).",
-            ));
+        InProgress::CherryPick => {
+            top = top.push(btn_sm(c, "Continue cherry-pick", Some(lmsg(LocalMsg::ContinueCherryPick)), ButtonKind::Primary));
+            top = top.push(btn_sm(c, "Abort cherry-pick", Some(lmsg(LocalMsg::AbortOperation)), ButtonKind::Danger));
+        }
+        InProgress::Revert => {
+            top = top.push(btn_sm(c, "Continue revert", Some(lmsg(LocalMsg::ContinueRevert)), ButtonKind::Primary));
+            top = top.push(btn_sm(c, "Abort revert", Some(lmsg(LocalMsg::AbortOperation)), ButtonKind::Danger));
         }
     }
     let mut col = Column::new().spacing(6).width(Length::Fill).push(top);
@@ -259,7 +262,7 @@ fn op_banner<'a>(c: &Colors, op: InProgress, conflicts: usize) -> El<'a> {
             c,
             format!("{conflicts} conflicted file(s) need attention. Resolve them in the Changes tab before continuing."),
         ));
-    } else if matches!(op, InProgress::Merge | InProgress::Rebase) {
+    } else {
         col = col.push(small(c, "No conflicted files are left. Continue to finish the operation."));
     }
     container(col)
@@ -649,10 +652,19 @@ fn commit_box<'a>(app: &'a App, status: &RepoStatus) -> El<'a> {
     col = col
         .push(input(c, "Summary (required)", &app.local.commit_summary, |v| Message::Local(LocalMsg::CommitSummary(v))))
         .push(input(c, "Description (optional)", &app.local.commit_description, |v| Message::Local(LocalMsg::CommitDescription(v))));
-    let controls = Row::new()
+    let mut controls = Row::new()
         .spacing(10)
         .align_y(Alignment::Center)
-        .push(check(c, "Amend last commit", amend, |b| Message::Local(LocalMsg::AmendToggle(b))))
+        .push(check(c, "Amend last commit", amend, |b| Message::Local(LocalMsg::AmendToggle(b))));
+    if !status.initial {
+        controls = controls.push(btn_sm(
+            c,
+            "Undo last commit",
+            if app.local.committing || app.local.busy { None } else { Some(lmsg(LocalMsg::UndoLastCommit)) },
+            ButtonKind::Ghost,
+        ));
+    }
+    controls = controls
         .push(hfill())
         .push(small(c, hint))
         .push(btn_icon(
@@ -818,7 +830,13 @@ fn branches_tab<'a>(app: &'a App) -> El<'a> {
         .push(btn_sm(
             c,
             "Merge into current",
-            if merge_value.is_empty() { None } else { Some(lmsg(LocalMsg::MergeBranch(merge_value))) },
+            if merge_value.is_empty() { None } else { Some(lmsg(LocalMsg::MergeBranch(merge_value.clone()))) },
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(
+            c,
+            "Rebase onto",
+            if merge_value.is_empty() { None } else { Some(lmsg(LocalMsg::RebaseBranch(merge_value))) },
             ButtonKind::Secondary,
         ));
 
@@ -935,6 +953,12 @@ fn remote_row<'a>(c: &Colors, r: &RemoteInfo) -> El<'a> {
         .push(container(info).width(Length::Fill))
         .push(btn_sm(
             c,
+            "Edit",
+            Some(lmsg(LocalMsg::EditRemoteDialog { name: r.name.clone(), url: r.fetch_url.clone() })),
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(
+            c,
             "Copy URL",
             Some(Message::Command(CommandId::CopyText(format!("{} URL", r.name), r.fetch_url.clone()))),
             ButtonKind::Ghost,
@@ -975,12 +999,17 @@ fn remotes_tab<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
     let mut col = Column::new().spacing(12).width(Length::Fill);
 
-    let remotes_head = Row::new().spacing(8).align_y(Alignment::Center).push(h3(c, "Remotes")).push(hfill());
+    let remotes_head = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(h3(c, "Remotes"))
+        .push(hfill())
+        .push(btn_icon_sm(c, "plus", "Add remote", Some(lmsg(LocalMsg::NewRemoteDialog)), ButtonKind::Primary));
     let remotes_list: El<'a> = common::state(c, &app.local.remotes, |remotes| {
         if remotes.is_empty() {
             return small(
                 c,
-                "This repository has no remotes. Publish the branch, or add a remote from the integrated terminal with: git remote add origin <url>.",
+                "This repository has no remotes. Use Add remote to connect one, or publish the branch to origin.",
             );
         }
         let mut inner = Column::new().spacing(6).width(Length::Fill);
@@ -996,13 +1025,11 @@ fn remotes_tab<'a>(app: &'a App) -> El<'a> {
         .align_y(Alignment::Center)
         .push(h3(c, "Tags"))
         .push(hfill())
+        .push(btn_sm(c, "New tag", Some(lmsg(LocalMsg::NewTagDialog)), ButtonKind::Primary))
         .push(btn_sm(c, "Push all tags", Some(lmsg(LocalMsg::PushTags)), ButtonKind::Secondary));
     let tags_list: El<'a> = common::state(c, &app.local.tags, |tags| {
         if tags.is_empty() {
-            return small(
-                c,
-                "No tags yet. Create one from the integrated terminal (git tag <name> or git tag -a <name> -m \"message\"), then refresh.",
-            );
+            return small(c, "No tags yet. Use New tag to tag the current commit.");
         }
         let mut inner = Column::new().spacing(6).width(Length::Fill);
         for t in tags {
@@ -1064,10 +1091,19 @@ fn identity_tab<'a>(app: &'a App) -> El<'a> {
             if g_email.is_empty() { "(no email)" } else { g_email.as_str() }
         ),
     };
-    let global_body = Column::new().spacing(8).width(Length::Fill)
+    let mut global_body = Column::new().spacing(8).width(Length::Fill)
         .push(small(c, "Inherited by repositories that have no local identity of their own."))
-        .push(mono(c, global_text, 12.5))
-        .push(small(c, "The global identity and the identity used for GitHub commits are edited in Settings."))
+        .push(mono(c, global_text, 12.5));
+    let saved_name = app.settings.git_identity_name.trim();
+    let saved_email = app.settings.git_identity_email.trim();
+    if !saved_name.is_empty() && !saved_email.is_empty() {
+        global_body = global_body.push(small(
+            c,
+            format!("Patchwork commits use {saved_name} <{saved_email}> from Settings → Git."),
+        ));
+    }
+    let global_body = global_body
+        .push(small(c, "The global identity and the Patchwork commit identity are edited in Settings."))
         .push(
             Row::new()
                 .spacing(8)

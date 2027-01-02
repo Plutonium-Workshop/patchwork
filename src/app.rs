@@ -77,6 +77,8 @@ pub struct App {
     pub ports: crate::ports::PortManager,
     pub ports_ui: PortsUiState,
     pub clone_ui: CloneUiState,
+    /// Live Markdown composer content for the New issue / New pull request modals.
+    pub composer: crate::composer::ComposerState,
     pub git_history: GitHistoryState,
     pub templates: TemplatesState,
     pub cloudflare: CloudflareState,
@@ -90,6 +92,7 @@ pub struct App {
     pub last_alert_poll: Instant,
     pub last_inbox_poll: Instant,
     pub last_system_theme_check: Instant,
+    pub last_update_check: Option<Instant>,
     pub pending_terminal_notice: bool,
 }
 
@@ -169,13 +172,14 @@ impl App {
         // Workspaces
         let workspaces = db.workspaces();
         let active_ws = settings.active_workspace.and_then(|id| workspaces.iter().find(|w| w.id == id).map(|w| w.id));
-        let (ws_repos, ws_shell, ws_editor) = match active_ws {
+        let (ws_repos, ws_shell, ws_editor, ws_command) = match active_ws {
             Some(id) => (
                 db.workspace_repos(id),
                 db.workspace_setting_get(id, "shell").unwrap_or_default(),
                 db.workspace_setting_get(id, "editor").unwrap_or_default(),
+                db.workspace_setting_get(id, "command").unwrap_or_default(),
             ),
-            None => (Vec::new(), String::new(), String::new()),
+            None => (Vec::new(), String::new(), String::new(), String::new()),
         };
 
         let login = LoginUi { client_id_input: settings.oauth_client_id.clone(), ..Default::default() };
@@ -238,6 +242,7 @@ impl App {
                 repos: ws_repos,
                 shell_override: ws_shell,
                 editor_override: ws_editor,
+                command: ws_command,
                 settings_loaded_for: active_ws,
                 list: workspaces,
                 ..Default::default()
@@ -249,6 +254,7 @@ impl App {
             ports,
             ports_ui,
             clone_ui: CloneUiState::default(),
+            composer: crate::composer::ComposerState::default(),
             git_history: GitHistoryState::default(),
             templates: TemplatesState::default(),
             cloudflare: CloudflareState::default(),
@@ -258,6 +264,7 @@ impl App {
             last_alert_poll: Instant::now(),
             last_inbox_poll: Instant::now(),
             last_system_theme_check: Instant::now(),
+            last_update_check: None,
             pending_terminal_notice: false,
         };
         app.sidebar_visible = app.settings.sidebar_visible;
@@ -393,6 +400,11 @@ impl App {
     }
 
     pub fn open_modal(&mut self, modal: Modal) {
+        match &modal {
+            Modal::NewIssue(f) => self.composer.reset(&f.body),
+            Modal::NewPull(f) => self.composer.reset(&f.body),
+            _ => {}
+        }
         self.modal = Some(modal);
         self.anim.begin_modal();
     }
@@ -449,6 +461,20 @@ impl App {
     // ---------- Navigation ----------
 
     pub fn navigate(&mut self, route: Route) -> Task<Message> {
+        if matches!(self.route, Route::Editor)
+            && route != Route::Editor
+            && !self.editor.bypass_leave_guard
+            && self.editor.files.iter().any(|f| f.is_dirty())
+        {
+            self.confirm(
+                "Leave editor with unsaved changes?",
+                "One or more editor files have unsaved changes. Use Save all before leaving, or leave without saving.",
+                "Leave without saving",
+                true,
+                PendingAction::LeaveEditor { route },
+            );
+            return Task::none();
+        }
         if self.route != route {
             self.route_history.push(self.route.clone());
             if self.route_history.len() > 60 {
@@ -492,6 +518,21 @@ impl App {
         if self.pull_view.is_some() {
             self.pull_view = None;
             self.anim.begin_route();
+            return Task::none();
+        }
+        if matches!(self.route, Route::Editor)
+            && !self.editor.bypass_leave_guard
+            && self.editor.files.iter().any(|f| f.is_dirty())
+        {
+            if let Some(prev) = self.route_history.last().cloned() {
+                self.confirm(
+                    "Leave editor with unsaved changes?",
+                    "One or more editor files have unsaved changes. Use Save all before leaving, or leave without saving.",
+                    "Leave without saving",
+                    true,
+                    PendingAction::LeaveEditor { route: prev },
+                );
+            }
             return Task::none();
         }
         if let Some(prev) = self.route_history.pop() {
@@ -596,6 +637,19 @@ impl App {
     }
 
     pub fn open_remote_repo(&mut self, owner: &str, name: &str) -> Task<Message> {
+        if matches!(self.route, Route::Editor)
+            && !self.editor.bypass_leave_guard
+            && self.editor.files.iter().any(|f| f.is_dirty())
+        {
+            self.confirm(
+                "Leave editor with unsaved changes?",
+                "One or more editor files have unsaved changes. Use Save all before leaving, or leave without saving.",
+                "Leave without saving",
+                true,
+                PendingAction::LeaveEditor { route: Route::RemoteRepo { owner: owner.to_string(), name: name.to_string() } },
+            );
+            return Task::none();
+        }
         self.issue_view = None;
         self.pull_view = None;
         self.actions.run_detail = None;
@@ -814,6 +868,19 @@ impl App {
         for row in &self.local.repo_list {
             add(&format!("Open local repository {}", row.name), &row.path, "folder", "Local repositories", CommandId::OpenLocalRepo(row.path.clone()));
         }
+        // Current repository branches (populated when the palette opens / Local loads).
+        if let Some(branches) = self.local.branches.ready() {
+            let repo = self.local.current.as_ref().map(|r| r.name.clone()).unwrap_or_default();
+            for b in branches.iter().take(40) {
+                add(
+                    &format!("Switch to branch {}", b.name),
+                    &repo,
+                    "branch",
+                    "Branches",
+                    CommandId::SwitchBranch(b.name.clone()),
+                );
+            }
+        }
         // Workspaces
         for ws in &self.workspace.list {
             add(&format!("Switch to workspace {}", ws.name), "", "layers", "Workspaces", CommandId::SwitchWorkspace(ws.id));
@@ -842,6 +909,19 @@ impl App {
         // Editor
         add("Open file in editor", "", "file", "Editor", CommandId::OpenFileDialog);
         add("Save current file", "Ctrl+S", "save", "Editor", CommandId::SaveEditorFile);
+        add("Save all files", "Ctrl+Shift+S", "save", "Editor", CommandId::SaveAllEditorFiles);
+        add("Go to line", "Ctrl+G", "search", "Editor", CommandId::EditorGoToLine);
+        add("Toggle editor preview", "", "eye", "Editor", CommandId::ToggleEditorPreview);
+        // Settings sections
+        for section in SettingsSection::ALL {
+            add(
+                &format!("Settings: {}", section.label()),
+                section.label(),
+                section.icon(),
+                "Settings",
+                CommandId::OpenSettingsSection(section),
+            );
+        }
         // Settings helpers
         add("Clear HTTP cache", "", "trash", "Settings", CommandId::ClearHttpCache);
         if let Route::RemoteRepo { .. } = &self.route {
@@ -934,10 +1014,23 @@ impl App {
                 Some(id) => window::toggle_maximize(id),
                 None => Task::none(),
             },
-            Message::WindowClose => match self.window_id {
-                Some(id) => window::close(id),
-                None => Task::none(),
-            },
+            Message::WindowClose => {
+                if !self.editor.bypass_leave_guard && self.editor.files.iter().any(|f| f.is_dirty()) {
+                    self.confirm(
+                        "Close Patchwork with unsaved changes?",
+                        "One or more editor files have unsaved changes. Save them before closing, or close without saving.",
+                        "Close without saving",
+                        true,
+                        PendingAction::CloseApp,
+                    );
+                    Task::none()
+                } else {
+                    match self.window_id {
+                        Some(id) => window::close(id),
+                        None => Task::none(),
+                    }
+                }
+            }
             Message::Nav(route) => {
                 if route == Route::Local && self.route == Route::Local && self.local.current.is_some() {
                     self.update_local(LocalMsg::ShowHome)
@@ -1061,7 +1154,7 @@ pub fn run() -> iced::Result {
             decorations: true,
             transparent: false,
             resizable: true,
-            exit_on_close_request: true,
+            exit_on_close_request: false,
             icon: load_window_icon(),
             ..Default::default()
         })
@@ -1074,9 +1167,10 @@ fn ui_view(app: &App) -> Element<'_, Message> {
     crate::ui::shell::view(app)
 }
 
-/// Loads the generated Patchwork mark (`assets/icon-256.png`) as the window/taskbar icon.
+/// Loads the Patchwork brand-kit app icon (`brandkit/app-icons/patchwork-icon-256.png`) as
+/// the window/taskbar icon.
 fn load_window_icon() -> Option<window::Icon> {
-    let bytes = include_bytes!("../assets/icon-256.png");
+    let bytes = include_bytes!("../brandkit/app-icons/patchwork-icon-256.png");
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     window::icon::from_rgba(img.into_raw(), w, h).ok()

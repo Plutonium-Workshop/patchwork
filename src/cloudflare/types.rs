@@ -886,6 +886,59 @@ impl<'de> Deserialize<'de> for CloudflareTunnel {
     }
 }
 
+/// One ingress rule from a tunnel's remote configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TunnelRoute {
+    pub hostname: String,
+    pub path: String,
+    pub service: String,
+    pub catch_all: bool,
+}
+
+/// Ingress routes for one tunnel, with a per-tunnel error when that config could not be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TunnelRouteGroup {
+    pub tunnel_id: String,
+    pub tunnel_name: String,
+    pub routes: Vec<TunnelRoute>,
+    pub error: Option<String>,
+}
+
+/// Extracts ingress rules from a tunnel configuration response (either the full envelope or the
+/// already-unwrapped config object).
+pub fn parse_tunnel_routes(config: &Value) -> Vec<TunnelRoute> {
+    let ingress = config
+        .get("config")
+        .and_then(|v| v.get("ingress"))
+        .and_then(Value::as_array)
+        .or_else(|| config.get("ingress").and_then(Value::as_array));
+    let Some(rules) = ingress else {
+        return Vec::new();
+    };
+    rules
+        .iter()
+        .filter_map(|rule| {
+            if !rule.is_object() {
+                return None;
+            }
+            let hostname = rule
+                .get("hostname")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let path = rule.get("path").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let service = rule.get("service").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            Some(TunnelRoute {
+                catch_all: hostname.is_empty() && path.is_empty(),
+                hostname,
+                path,
+                service,
+            })
+        })
+        .collect()
+}
+
 // ---------- Analytics ----------
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1134,5 +1187,32 @@ mod tests {
         assert!(proxiable_type("a"));
         assert!(proxiable_type("CNAME"));
         assert!(!proxiable_type("TXT"));
+    }
+}
+
+#[cfg(test)]
+mod tunnel_route_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_tunnel_routes_and_catch_all() {
+        let value = json!({
+            "config": {
+                "ingress": [
+                    { "hostname": "app.example.com", "path": "/api", "service": "http://localhost:3001" },
+                    { "hostname": "app.example.com", "service": "http://localhost:3000" },
+                    { "service": "http_status:404" }
+                ]
+            }
+        });
+        let routes = parse_tunnel_routes(&value);
+        assert_eq!(routes.len(), 3);
+        assert_eq!(routes[0].hostname, "app.example.com");
+        assert_eq!(routes[0].path, "/api");
+        assert_eq!(routes[0].service, "http://localhost:3001");
+        assert!(!routes[0].catch_all);
+        assert!(routes[2].catch_all);
+        assert!(parse_tunnel_routes(&json!({})).is_empty());
     }
 }

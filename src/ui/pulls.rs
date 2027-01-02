@@ -729,32 +729,158 @@ fn review_comment_card<'a>(app: &'a App, pv: &'a PullViewState, rc: &'a ReviewCo
 
 fn inline_form<'a>(app: &'a App, pv: &'a PullViewState, inline: &'a InlineCommentForm) -> El<'a> {
     let c = &app.colors;
+    let cc = *c;
+    let start = crate::review::parse_start_line(&inline.start_line_input, inline.line);
+    let range_label = match (start, inline.start_line_input.trim().is_empty()) {
+        (Some(s), _) => format!("{}:{}-{} ({})", inline.path, s, inline.line, inline.side),
+        (None, false) => format!("{}:{} ({}) · invalid start line, using single line", inline.path, inline.line, inline.side),
+        (None, true) => format!("{}:{} ({})", inline.path, inline.line, inline.side),
+    };
     let mut col = Column::new().spacing(8).width(Length::Fill)
         .push(Row::new().spacing(8).align_y(Alignment::Center)
             .push(h3(c, "Inline comment"))
-            .push(mono(c, format!("{}:{} ({})", inline.path, inline.line, inline.side), 12.0))
+            .push(mono(c, range_label, 12.0))
             .push(hfill())
             .push(btn_sm(c, "Cancel", Some(Message::Pull(PullMsg::CancelInline)), ButtonKind::Ghost)));
     if let Some(e) = &inline.error {
         col = col.push(error_box(c, e, None));
     }
-    col = col.push(input(c, "Write an inline comment…", &inline.body, |v| Message::Pull(PullMsg::InlineBody(v))));
+    col = col.push(Row::new().spacing(8).align_y(Alignment::Center)
+        .push(container(input(c, "Start line (optional, earlier line for a range)", &inline.start_line_input, |v| Message::Pull(PullMsg::InlineStartLine(v)))).width(Length::FillPortion(1)))
+        .push(Row::new().spacing(6).align_y(Alignment::Center)
+            .push(check(c, "Suggested change", inline.suggestion, |_| Message::Pull(PullMsg::ToggleInlineSuggestion)))
+            .push(small(c, "Wraps the text in a suggestion block"))));
+    col = col.push(textarea(c, "Write Markdown for this line or range…", &inline.content, 130.0, |action| {
+        Message::Pull(PullMsg::InlineAction(action))
+    }));
     let empty = inline.body.trim().is_empty();
     col = col.push(Row::new().spacing(8).align_y(Alignment::Center)
         .push(btn_sm(
             c,
-            "Add inline comment",
-            if pv.busy || empty { None } else { Some(Message::Pull(PullMsg::SubmitInline)) },
+            "Add to review",
+            if pv.busy || empty { None } else { Some(Message::Pull(PullMsg::QueueInline)) },
             ButtonKind::Primary,
         ))
         .push(btn_sm(
             c,
-            "Attach to review and submit",
-            if pv.busy || empty { None } else { Some(Message::Pull(PullMsg::SubmitReview)) },
+            "Post now",
+            if pv.busy || empty { None } else { Some(Message::Pull(PullMsg::SubmitInline)) },
             ButtonKind::Secondary,
         ))
-        .push(small(c, "\"Add inline comment\" posts the comment now. \"Attach to review\" includes it in the review you submit below.")));
+        .push(small(c, "Add to review batches comments into one review. Post now sends this comment alone.")));
+    let _ = cc;
     card_pad(c, col)
+}
+
+/// Pending review batch, decision, summary and submit controls. Used in the Conversation tab and
+/// below the diff when comments are queued from the Files tab.
+fn review_panel<'a>(app: &'a App, pv: &'a PullViewState) -> El<'a> {
+    let c = &app.colors;
+    let cc = *c;
+    let inline_draft = pv.inline.as_ref().map(|i| !i.body.trim().is_empty()).unwrap_or(false);
+    let pending_extra = usize::from(inline_draft);
+    let total_pending = pv.pending_review.len() + pending_extra;
+    let mut col = Column::new().spacing(8).width(Length::Fill);
+    col = col.push(Row::new().spacing(8).align_y(Alignment::Center)
+        .push(h3(c, "Submit a review"))
+        .push(hfill())
+        .push(badge(
+            c,
+            format!("{total_pending} pending"),
+            if total_pending > 0 { BadgeKind::Accent } else { BadgeKind::Neutral },
+        )));
+    if pv.pending_review.is_empty() {
+        col = col.push(small(c, "No pending inline comments. Open Files changed and choose + on a diff line (or Suggest) to batch comments into this review."));
+    } else {
+        let mut list = Column::new().spacing(6).width(Length::Fill);
+        for (i, p) in pv.pending_review.iter().enumerate() {
+            let loc = match p.start_line {
+                Some(s) => format!("{}:{}-{}", p.path, s, p.line),
+                None => format!("{}:{}", p.path, p.line),
+            };
+            let mut head = Row::new().spacing(6).align_y(Alignment::Center)
+                .push(mono(c, loc, 11.5))
+                .push(badge(c, p.side.clone(), BadgeKind::Neutral));
+            if p.suggestion {
+                head = head.push(badge(c, "Suggestion", BadgeKind::Purple));
+            }
+            head = head.push(hfill()).push(btn_sm(
+                c,
+                "Remove",
+                Some(Message::Pull(PullMsg::RemovePendingComment(i))),
+                ButtonKind::Ghost,
+            ));
+            let rendered = p.rendered_body();
+            let preview: String = if rendered.chars().count() > 300 {
+                format!("{}…", rendered.chars().take(300).collect::<String>())
+            } else {
+                rendered
+            };
+            list = list.push(container(
+                Column::new().spacing(4).width(Length::Fill)
+                    .push(head)
+                    .push(text(preview).size(11.5).color(c.text_secondary).font(MONO)),
+            )
+            .padding(8)
+            .width(Length::Fill)
+            .style(move |_t| container::Style {
+                background: Some(iced::Background::Color(cc.input_bg)),
+                border: iced::Border { color: cc.border, width: 1.0, radius: 7.0.into() },
+                ..container::Style::default()
+            }));
+        }
+        col = col.push(list);
+        col = col.push(Row::new().spacing(8).align_y(Alignment::Center)
+            .push(small(c, format!("{} inline comment(s) will be submitted together.", pv.pending_review.len())))
+            .push(hfill())
+            .push(btn_sm(c, "Discard pending", Some(Message::Pull(PullMsg::DiscardPendingReview)), ButtonKind::Ghost)));
+    }
+    if inline_draft {
+        col = col.push(small(c, "The open inline comment form will also be included in this review."));
+    }
+
+    let mut events = Row::new().spacing(6).align_y(Alignment::Center).push(small(c, "Decision"));
+    for (value, label) in [("COMMENT", "Comment"), ("APPROVE", "Approve"), ("REQUEST_CHANGES", "Request changes")] {
+        let active = pv.review_event == value;
+        events = events.push(btn_sm(
+            c,
+            label,
+            Some(Message::Pull(PullMsg::SetReviewEvent(value.to_string()))),
+            if active { ButtonKind::Primary } else { ButtonKind::Secondary },
+        ));
+    }
+    col = col.push(events);
+    col = col.push(small(c, "Review summary (Markdown supported)"));
+    col = col.push(textarea(
+        c,
+        "Review summary (optional for comments, recommended for approvals and change requests)",
+        &pv.review_content,
+        90.0,
+        |action| Message::Pull(PullMsg::ReviewAction(action)),
+    ));
+
+    let event = pv.review_event.as_str();
+    let has_inline = total_pending > 0;
+    let review_ok = !pv.busy
+        && match event {
+            "APPROVE" | "REQUEST_CHANGES" => true,
+            _ => !pv.review_body.trim().is_empty() || has_inline,
+        };
+    let hint = match event {
+        "APPROVE" => "Approves the pull request (optionally with a summary and inline comments).",
+        "REQUEST_CHANGES" => "Requests changes from the author. A summary is strongly recommended.",
+        _ => "Comment review. Write a summary or add an inline comment first.",
+    };
+    col = col.push(Row::new().spacing(8).align_y(Alignment::Center)
+        .push(small(c, hint))
+        .push(hfill())
+        .push(btn(
+            c,
+            if pv.busy { "Submitting…" } else { "Submit review" },
+            if review_ok { Some(Message::Pull(PullMsg::SubmitReview)) } else { None },
+            ButtonKind::Primary,
+        )));
+    col.into()
 }
 
 fn composer<'a>(app: &'a App, pv: &'a PullViewState) -> El<'a> {
@@ -776,77 +902,131 @@ fn composer<'a>(app: &'a App, pv: &'a PullViewState) -> El<'a> {
         )));
 
     col = col.push(iced::widget::horizontal_rule(1).style(move |_t| style::rule_style(&cc)));
-
-    col = col.push(h3(c, "Submit a review"));
-    let mut events = Row::new().spacing(6).align_y(Alignment::Center).push(small(c, "Decision"));
-    for (value, label) in [("COMMENT", "Comment"), ("APPROVE", "Approve"), ("REQUEST_CHANGES", "Request changes")] {
-        let active = pv.review_event == value;
-        events = events.push(btn_sm(
-            c,
-            label,
-            Some(Message::Pull(PullMsg::SetReviewEvent(value.to_string()))),
-            if active { ButtonKind::Primary } else { ButtonKind::Secondary },
-        ));
-    }
-    col = col.push(events);
-    col = col.push(input(c, "Review summary (optional for comments, recommended for approvals and change requests)", &pv.review_body, |v| Message::Pull(PullMsg::ReviewBody(v))));
-
-    let event = pv.review_event.as_str();
-    let has_inline = pv.inline.as_ref().map(|i| !i.body.trim().is_empty()).unwrap_or(false);
-    let review_ok = !pv.busy
-        && match event {
-            "APPROVE" | "REQUEST_CHANGES" => true,
-            _ => !pv.review_body.trim().is_empty() || has_inline,
-        };
-    let hint = match event {
-        "APPROVE" => "Approves the pull request (optionally with a summary).",
-        "REQUEST_CHANGES" => "Requests changes from the author. A summary is strongly recommended.",
-        _ => "Comment review. Write a summary or attach an inline comment first.",
-    };
-    col = col.push(Row::new().spacing(8).align_y(Alignment::Center)
-        .push(small(c, hint))
-        .push(hfill())
-        .push(btn(
-            c,
-            if pv.busy { "Submitting…" } else { "Submit review" },
-            if review_ok { Some(Message::Pull(PullMsg::SubmitReview)) } else { None },
-            ButtonKind::Primary,
-        )));
+    col = col.push(review_panel(app, pv));
 
     card_pad(c, col)
 }
 
 // ---------- Files tab ----------
 
-fn added_line_numbers(patch: Option<&str>) -> Vec<u64> {
-    let Some(patch) = patch else {
-        return Vec::new();
+/// Compact line-level action button used beside diff rows.
+fn line_btn<'a>(c: &Colors, label: &str, msg: Message) -> El<'a> {
+    let cc = *c;
+    button(text(label.to_string()).size(11.0).color(c.text_secondary).font(FONT_SEMIBOLD))
+        .padding([1, 6])
+        .style(move |_t, s| style::tab_style(&cc, false)(_t, s))
+        .on_press(msg)
+        .into()
+}
+
+/// Diff viewer with old/new line numbers and per-line review controls. Added and context lines
+/// anchor comments to the new file (RIGHT); removed lines anchor to the old file (LEFT).
+fn diff_view<'a>(app: &'a App, pv: &'a PullViewState, file: &'a PrFile) -> El<'a> {
+    let c = &app.colors;
+    let Some(patch) = file.patch.as_deref().filter(|p| !p.trim().is_empty()) else {
+        return small(c, "No textual diff available for this file.");
     };
-    let mut out = Vec::new();
-    let mut new_line = 0u64;
-    for line in patch.lines() {
-        if line.starts_with("@@") {
-            if let Some(plus) = line.split('+').nth(1) {
-                let digits: String = plus.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-                if let Ok(n) = digits.parse::<u64>() {
-                    new_line = n;
-                }
+    let mut col = Column::new().spacing(0).width(Length::Fill);
+    for line in crate::review::parse_patch(patch) {
+        use crate::review::DiffLineKind;
+        match line.kind {
+            DiffLineKind::Hunk => {
+                let bg = c.hunk_bg;
+                col = col.push(
+                    container(text(line.raw.clone()).size(12).color(c.hunk_fg).font(MONO))
+                        .width(Length::Fill)
+                        .padding([2, 8])
+                        .style(move |_t| container::Style {
+                            background: Some(iced::Background::Color(bg)),
+                            ..container::Style::default()
+                        }),
+                );
+                continue;
             }
-            continue;
+            DiffLineKind::Meta => {
+                col = col.push(
+                    container(text(line.raw.clone()).size(11.5).color(c.text_muted).font(MONO))
+                        .width(Length::Fill)
+                        .padding([1, 8]),
+                );
+                continue;
+            }
+            _ => {}
         }
-        if line.starts_with("+++") || line.starts_with("---") {
-            continue;
+        let (fg, row_bg) = match line.kind {
+            DiffLineKind::Added => (c.add_fg, Some(c.add_bg)),
+            DiffLineKind::Removed => (c.del_fg, Some(c.del_bg)),
+            _ => (c.text, None),
+        };
+        let marker = match line.kind {
+            DiffLineKind::Added => "+",
+            DiffLineKind::Removed => "-",
+            _ => " ",
+        };
+        let anchor = line.anchor();
+        let target = anchor
+            .map(|(n, side)| {
+                pv.inline
+                    .as_ref()
+                    .map(|i| i.path == file.filename && i.line == n && i.side == side)
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        let bg = if target { Some(c.accent_soft) } else { row_bg };
+        let old_label = line.old_line.map(|n| n.to_string()).unwrap_or_default();
+        let new_label = line.new_line.map(|n| n.to_string()).unwrap_or_default();
+        let mut row = Row::new()
+            .spacing(0)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .push(container(text(old_label).size(11.0).color(c.text_muted).font(MONO))
+                .width(Length::Fixed(40.0))
+                .align_x(Alignment::End)
+                .padding([1, 5]))
+            .push(container(text(new_label).size(11.0).color(c.text_muted).font(MONO))
+                .width(Length::Fixed(40.0))
+                .align_x(Alignment::End)
+                .padding([1, 5]))
+            .push(container(text(marker.to_string()).size(12).color(fg).font(MONO)).width(Length::Fixed(16.0)))
+            .push(
+                container(text(line.content.clone()).size(12).color(fg).font(MONO))
+                    .width(Length::Fill)
+                    .padding([1, 4]),
+            );
+        if let Some((n, side)) = anchor {
+            row = row.push(line_btn(
+                c,
+                "+",
+                Message::Pull(PullMsg::OpenInline {
+                    path: file.filename.clone(),
+                    line: n,
+                    side: side.to_string(),
+                }),
+            ));
+            if line.kind == DiffLineKind::Added {
+                row = row.push(line_btn(
+                    c,
+                    "Suggest",
+                    Message::Pull(PullMsg::OpenInlineSuggestion {
+                        path: file.filename.clone(),
+                        line: n,
+                        side: side.to_string(),
+                        line_text: line.content.clone(),
+                    }),
+                ));
+            }
         }
-        if line.starts_with('+') {
-            out.push(new_line);
-            new_line += 1;
-        } else if line.starts_with('-') {
-            // deletion lines do not advance the new file line counter
-        } else if line.starts_with(' ') || line.is_empty() {
-            new_line += 1;
-        }
+        col = col.push(
+            container(row)
+                .width(Length::Fill)
+                .padding([0, 4])
+                .style(move |_t| container::Style {
+                    background: bg.map(iced::Background::Color),
+                    ..container::Style::default()
+                }),
+        );
     }
-    out
+    container(col).width(Length::Fill).padding([6, 0]).into()
 }
 
 fn files_tab<'a>(app: &'a App, pv: &'a PullViewState, data: &'a PullDetailData) -> El<'a> {
@@ -879,34 +1059,23 @@ fn files_tab<'a>(app: &'a App, pv: &'a PullViewState, data: &'a PullDetailData) 
     if let Some(prev) = &f.previous_filename {
         right = right.push(small(c, format!("Renamed from {prev}")));
     }
-
-    // Inline comment anchors: added lines in the new file.
-    let lines = added_line_numbers(f.patch.as_deref());
-    if !lines.is_empty() {
-        let mut line_row = Row::new().spacing(4).align_y(Alignment::Center).push(small(c, "Comment on new line:"));
-        for n in lines.into_iter().take(16) {
-            line_row = line_row.push(btn_sm(
-                c,
-                &format!("{n}"),
-                Some(Message::Pull(PullMsg::OpenInline { path: f.filename.clone(), line: n, side: "RIGHT".to_string() })),
-                ButtonKind::Ghost,
-            ));
-        }
-        right = right.push(line_row);
-        right = right.push(small(c, "Inline comments attach to added lines of the pull request diff. Only the first 16 added lines are listed here."));
-    }
+    right = right.push(small(c, "Choose + on any diff line to comment, or Suggest on an added line. Add comments to the review to submit them together."));
 
     if let Some(inline) = pv.inline.as_ref().filter(|i| i.path == f.filename) {
         right = right.push(inline_form(app, pv, inline));
     }
 
-    right = right.push(patch_view(c, f.patch.as_deref()));
+    right = right.push(diff_view(app, pv, f));
 
-    Row::new()
+    let row = Row::new()
         .spacing(12)
         .push(container(list))
-        .push(container(right).width(Length::Fill))
-        .into()
+        .push(container(right).width(Length::Fill));
+    let mut out = Column::new().spacing(12).width(Length::Fill).push(row);
+    if !pv.pending_review.is_empty() || pv.inline.is_some() {
+        out = out.push(card_pad(c, review_panel(app, pv)));
+    }
+    out.into()
 }
 
 // ---------- Commits tab ----------

@@ -223,11 +223,75 @@ impl App {
                 }
             },
             LocalMsg::CloneDialog { url, name } => {
-                self.open_modal(Modal::Clone(CloneForm { url, dest_dir: self.settings.clone_dir.clone(), folder_name: name, busy: false, error: None }));
+                self.open_modal(Modal::Clone(CloneForm { url, dest_dir: self.settings.clone_dir.clone(), folder_name: name, ..Default::default() }));
                 Task::none()
             }
             LocalMsg::ShowCloneDialog => {
-                self.open_modal(Modal::Clone(CloneForm { url: String::new(), dest_dir: self.settings.clone_dir.clone(), folder_name: String::new(), busy: false, error: None }));
+                self.open_modal(Modal::Clone(CloneForm { url: String::new(), dest_dir: self.settings.clone_dir.clone(), ..Default::default() }));
+                Task::none()
+            }
+            LocalMsg::InitDialog => {
+                let suggestion = self.settings.clone_dir.clone();
+                self.open_modal(Modal::Prompt(PromptForm {
+                    title: "Initialize repository".into(),
+                    label: format!(
+                        "Enter the folder path for the new repository. It is created if missing, and the default branch is {} (change it in Settings).",
+                        self.settings.default_branch
+                    ),
+                    value: suggestion,
+                    confirm_label: "Initialize".into(),
+                    busy: false,
+                    error: None,
+                    action: PromptAction::InitRepo,
+                }));
+                Task::none()
+            }
+            LocalMsg::NewRemoteDialog => {
+                if self.local.current.is_none() {
+                    self.toast(BadgeKind::Warning, "Open a local repository first.");
+                    return Task::none();
+                }
+                self.open_modal(Modal::Prompt(PromptForm {
+                    title: "Add remote".into(),
+                    label: "Enter the remote name and URL, separated by a space (for example: upstream https://github.com/owner/repo.git).".into(),
+                    value: String::new(),
+                    confirm_label: "Add remote".into(),
+                    busy: false,
+                    error: None,
+                    action: PromptAction::NewRemote,
+                }));
+                Task::none()
+            }
+            LocalMsg::EditRemoteDialog { name, url } => {
+                if self.local.current.is_none() {
+                    self.toast(BadgeKind::Warning, "Open a local repository first.");
+                    return Task::none();
+                }
+                self.open_modal(Modal::Prompt(PromptForm {
+                    title: format!("Edit remote {name}"),
+                    label: "Enter the new fetch URL for this remote.".into(),
+                    value: url,
+                    confirm_label: "Save URL".into(),
+                    busy: false,
+                    error: None,
+                    action: PromptAction::EditRemote { name },
+                }));
+                Task::none()
+            }
+            LocalMsg::NewTagDialog => {
+                if self.local.current.is_none() {
+                    self.toast(BadgeKind::Warning, "Open a local repository first.");
+                    return Task::none();
+                }
+                self.open_modal(Modal::Prompt(PromptForm {
+                    title: "New tag".into(),
+                    label: "Enter a name for the new lightweight tag on the current HEAD commit.".into(),
+                    value: String::new(),
+                    confirm_label: "Create tag".into(),
+                    busy: false,
+                    error: None,
+                    action: PromptAction::NewTag,
+                }));
                 Task::none()
             }
             LocalMsg::RemoveRepo(path) => {
@@ -406,8 +470,18 @@ impl App {
                 }
                 let desc = self.local.commit_description.clone();
                 let amend = self.local.amend;
+                let id_name = self.settings.git_identity_name.trim().to_string();
+                let id_email = self.settings.git_identity_email.trim().to_string();
+                let identity = if !id_name.is_empty() && !id_email.is_empty() { Some((id_name, id_email)) } else { None };
                 self.local.committing = true;
-                git_task(cur.path, move |g| g.commit(&summary, &desc, amend).map_err(|e| e.to_string()), |r| Message::Local(LocalMsg::CommitDone(r)))
+                git_task(
+                    cur.path,
+                    move |g| {
+                        g.commit_with_identity(&summary, &desc, amend, identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str())))
+                            .map_err(|e| e.to_string())
+                    },
+                    |r| Message::Local(LocalMsg::CommitDone(r)),
+                )
             }
             LocalMsg::CommitDone(result) => {
                 self.local.committing = false;
@@ -483,9 +557,59 @@ impl App {
                     return Task::none();
                 }
                 let b = branch.trim().to_string();
-                git_task(cur.path, move |g| Ok::<SyncOutcome, String>(g.merge(&b)), move |r| match r {
+                let identity = self.saved_git_identity();
+                git_task(cur.path, move |g| {
+                    let id = identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str()));
+                    Ok::<SyncOutcome, String>(g.merge_with_identity(&b, id))
+                }, move |r| match r {
                     Ok(outcome) => outcome_to_result("Merge branch", outcome),
                     Err(e) => Message::Local(LocalMsg::SyncDone { label: "Merge branch".into(), result: Err(e) }),
+                })
+            }
+            LocalMsg::RebaseBranch(branch) => {
+                let Some(cur) = self.local.current.clone() else {
+                    return Task::none();
+                };
+                let b = branch.trim().trim_start_matches("refs/heads/").to_string();
+                if b.is_empty() || b.starts_with('-') {
+                    self.toast(BadgeKind::Warning, "Enter a branch or ref to rebase onto.");
+                    return Task::none();
+                }
+                let identity = self.saved_git_identity();
+                git_task(cur.path, move |g| {
+                    let id = identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str()));
+                    Ok::<SyncOutcome, String>(g.rebase_onto_with_identity(&b, id))
+                }, move |r| match r {
+                    Ok(outcome) => outcome_to_result("Rebase", outcome),
+                    Err(e) => Message::Local(LocalMsg::SyncDone { label: "Rebase".into(), result: Err(e) }),
+                })
+            }
+            LocalMsg::CherryPickCommit { path, sha } => {
+                let sha = sha.trim().to_string();
+                if path.trim().is_empty() || sha.is_empty() || sha.starts_with('-') {
+                    return Task::none();
+                }
+                let identity = self.saved_git_identity();
+                git_task(PathBuf::from(path), move |g| {
+                    let id = identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str()));
+                    Ok::<SyncOutcome, String>(g.cherry_pick_with_identity(&sha, id))
+                }, move |r| match r {
+                    Ok(outcome) => outcome_to_result("Cherry-pick", outcome),
+                    Err(e) => Message::Local(LocalMsg::SyncDone { label: "Cherry-pick".into(), result: Err(e) }),
+                })
+            }
+            LocalMsg::RevertCommit { path, sha } => {
+                let sha = sha.trim().to_string();
+                if path.trim().is_empty() || sha.is_empty() || sha.starts_with('-') {
+                    return Task::none();
+                }
+                let identity = self.saved_git_identity();
+                git_task(PathBuf::from(path), move |g| {
+                    let id = identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str()));
+                    Ok::<SyncOutcome, String>(g.revert_with_identity(&sha, id))
+                }, move |r| match r {
+                    Ok(outcome) => outcome_to_result("Revert", outcome),
+                    Err(e) => Message::Local(LocalMsg::SyncDone { label: "Revert".into(), result: Err(e) }),
                 })
             }
             LocalMsg::MergeSource(v) => {
@@ -517,7 +641,9 @@ impl App {
                     move |g| match op {
                         Some(crate::git::InProgress::Rebase) => g.abort_rebase().map(|_| "Rebase aborted.".to_string()),
                         Some(crate::git::InProgress::Merge) => g.abort_merge().map(|_| "Merge aborted.".to_string()),
-                        _ => Ok("Abort is only available for merge and rebase here. Use the integrated terminal for other operations.".to_string()),
+                        Some(crate::git::InProgress::CherryPick) => g.abort_cherry_pick().map(|_| "Cherry-pick aborted.".to_string()),
+                        Some(crate::git::InProgress::Revert) => g.abort_revert().map(|_| "Revert aborted.".to_string()),
+                        None => Ok("No Git operation is in progress.".to_string()),
                     }
                     .map_err(|e| e.to_string()),
                     |r| op_done("Abort operation", r, true),
@@ -527,16 +653,73 @@ impl App {
                 let Some(cur) = self.local.current.clone() else {
                     return Task::none();
                 };
-                git_task(cur.path, move |g| Ok::<SyncOutcome, String>(g.continue_rebase()), |r| match r {
+                let identity = self.saved_git_identity();
+                git_task(cur.path, move |g| {
+                    let id = identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str()));
+                    Ok::<SyncOutcome, String>(g.continue_rebase_with_identity(id))
+                }, |r| match r {
                     Ok(outcome) => outcome_to_result("Continue rebase", outcome),
                     Err(e) => Message::Local(LocalMsg::SyncDone { label: "Continue rebase".into(), result: Err(e) }),
                 })
+            }
+            LocalMsg::ContinueCherryPick => {
+                let Some(cur) = self.local.current.clone() else {
+                    return Task::none();
+                };
+                let identity = self.saved_git_identity();
+                git_task(cur.path, move |g| {
+                    let id = identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str()));
+                    Ok::<SyncOutcome, String>(g.continue_cherry_pick_with_identity(id))
+                }, |r| match r {
+                    Ok(outcome) => outcome_to_result("Continue cherry-pick", outcome),
+                    Err(e) => Message::Local(LocalMsg::SyncDone { label: "Continue cherry-pick".into(), result: Err(e) }),
+                })
+            }
+            LocalMsg::ContinueRevert => {
+                let Some(cur) = self.local.current.clone() else {
+                    return Task::none();
+                };
+                let identity = self.saved_git_identity();
+                git_task(cur.path, move |g| {
+                    let id = identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str()));
+                    Ok::<SyncOutcome, String>(g.continue_revert_with_identity(id))
+                }, |r| match r {
+                    Ok(outcome) => outcome_to_result("Continue revert", outcome),
+                    Err(e) => Message::Local(LocalMsg::SyncDone { label: "Continue revert".into(), result: Err(e) }),
+                })
+            }
+            LocalMsg::UndoLastCommit => {
+                let Some(cur) = self.local.current.clone() else {
+                    self.toast(BadgeKind::Warning, "Open a local repository first.");
+                    return Task::none();
+                };
+                if self.local.busy || self.local.committing || self.local.publish_busy {
+                    return Task::none();
+                }
+                let initial = self.local.status.ready().map(|s| s.initial).unwrap_or(false);
+                if initial {
+                    self.toast(BadgeKind::Warning, "There is no commit to undo yet.");
+                    return Task::none();
+                }
+                self.confirm(
+                    "Undo last commit?",
+                    "The last commit is removed from the current branch, but all of its changes stay in your working tree and remain staged. This can be undone with Git until you commit again.",
+                    "Undo commit",
+                    false,
+                    PendingAction::UndoLastCommit,
+                );
+                let _ = cur;
+                Task::none()
             }
             LocalMsg::ContinueMerge => {
                 let Some(cur) = self.local.current.clone() else {
                     return Task::none();
                 };
-                git_task(cur.path, move |g| g.continue_merge(None).map(|_| "Merge completed.".to_string()).map_err(|e| e.to_string()), |r| op_done("Continue merge", r, true))
+                let identity = self.saved_git_identity();
+                git_task(cur.path, move |g| {
+                    let id = identity.as_ref().map(|(n, e)| (n.as_str(), e.as_str()));
+                    g.continue_merge_with_identity(None, id).map(|_| "Merge completed.".to_string()).map_err(|e| e.to_string())
+                }, |r| op_done("Continue merge", r, true))
             }
             LocalMsg::ResolveConflict { path, use_theirs } => {
                 let Some(cur) = self.local.current.clone() else {
@@ -704,6 +887,11 @@ impl App {
                     return Task::none();
                 };
                 let (n, e) = (name.trim().to_string(), email.trim().to_string());
+                if global {
+                    self.settings.git_identity_name = n.clone();
+                    self.settings.git_identity_email = e.clone();
+                    self.save_settings();
+                }
                 git_task(
                     cur.path,
                     move |g| {
@@ -775,7 +963,12 @@ impl App {
                         self.toast_error(format!("{label} failed: {e}"));
                     }
                 }
-                self.local_refresh()
+                let refresh = self.local_refresh();
+                if matches!(self.route, Route::History) {
+                    refresh.chain(self.update_history(HistoryMsg::Load))
+                } else {
+                    refresh
+                }
             }
             LocalMsg::BranchFilter(v) => {
                 self.local.branch_filter = v;
@@ -952,7 +1145,12 @@ impl App {
             }
             LocalMsg::OpenInEditor => {
                 if let Some(cur) = &self.local.current {
-                    if let Err(e) = crate::windows::open_in_editor(&cur.path, &self.settings.external_editor) {
+                    let editor = if self.workspace.editor_override.trim().is_empty() {
+                        self.settings.external_editor.clone()
+                    } else {
+                        self.workspace.editor_override.clone()
+                    };
+                    if let Err(e) = crate::windows::open_in_editor(&cur.path, &editor) {
                         self.toast_error(format!("Could not open the editor: {e}"));
                     }
                 }
@@ -1462,8 +1660,120 @@ impl App {
         };
         self.workspace.shell_override = id.and_then(|i| self.db.workspace_setting_get(i, "shell")).unwrap_or_default();
         self.workspace.editor_override = id.and_then(|i| self.db.workspace_setting_get(i, "editor")).unwrap_or_default();
+        self.workspace.command = id.and_then(|i| self.db.workspace_setting_get(i, "command")).unwrap_or_default();
+        self.workspace.batch_results.clear();
+        self.workspace.batch_busy = false;
         self.workspace.settings_loaded_for = id;
         self.terminals.workspace_shell = if self.workspace.shell_override.trim().is_empty() { None } else { Some(self.workspace.shell_override.clone()) };
+    }
+
+    fn workspace_active_repos(&self) -> Vec<(String, String)> {
+        let Some(id) = self.workspace.active else {
+            return Vec::new();
+        };
+        self.workspace
+            .repos
+            .iter()
+            .filter(|r| r.workspace_id == id)
+            .map(|r| (r.name.clone(), r.path.clone()))
+            .collect()
+    }
+
+    fn workspace_batch_sync(&mut self, action: &'static str, pull: bool) -> Task<Message> {
+        let repos = self.workspace_active_repos();
+        if repos.is_empty() {
+            self.toast(BadgeKind::Warning, "Add a repository to the workspace first.");
+            return Task::none();
+        }
+        if self.workspace.batch_busy {
+            return Task::none();
+        }
+        self.workspace.batch_busy = true;
+        self.workspace.batch_results.clear();
+        let strategy = to_kind(self.settings.pull_strategy);
+        let action_msg = action.to_string();
+        Task::perform(
+            crate::update::run_blocking(move || {
+                let mut results = Vec::new();
+                for (name, path) in repos {
+                    let git = Git::new(PathBuf::from(&path));
+                    let result = if pull {
+                        match git.pull(strategy) {
+                            Ok(outcome) => {
+                                if outcome.is_success() {
+                                    Ok(outcome.describe())
+                                } else {
+                                    Err(outcome.describe())
+                                }
+                            }
+                            Err(e) => Err(e.to_string()),
+                        }
+                    } else {
+                        git.fetch(None, true).map_err(|e| e.to_string())
+                    };
+                    results.push(WorkspaceBatchResult { repo: name, result });
+                }
+                results
+            }),
+            move |result| {
+                let results = match result {
+                    Ok(results) => results,
+                    Err(e) => vec![WorkspaceBatchResult { repo: "Workspace".into(), result: Err(e) }],
+                };
+                Message::Workspace(WorkspaceMsg::BatchDone { action: action_msg.clone(), results })
+            },
+        )
+    }
+
+    fn workspace_run_command_all(&mut self) -> Task<Message> {
+        let command = self.workspace.command.trim().to_string();
+        if command.is_empty() {
+            self.toast(BadgeKind::Warning, "Enter a workspace command first, then save it.");
+            return Task::none();
+        }
+        let repos = self.workspace_active_repos();
+        if repos.is_empty() {
+            self.toast(BadgeKind::Warning, "Add a repository to the workspace first.");
+            return Task::none();
+        }
+        if self.workspace.batch_busy {
+            return Task::none();
+        }
+        if let Some(id) = self.workspace.active {
+            let _ = self.db.workspace_setting_set(id, "command", &command);
+        }
+        self.workspace.batch_busy = true;
+        self.workspace.batch_results.clear();
+        let shell = self.workspace.shell_override.clone();
+        Task::perform(
+            crate::update::run_blocking(move || {
+                repos
+                    .into_iter()
+                    .map(|(name, path)| {
+                        let result = workspace_run_command(&command, std::path::Path::new(&path), &shell);
+                        WorkspaceBatchResult { repo: name, result }
+                    })
+                    .collect::<Vec<_>>()
+            }),
+            move |result| {
+                let results = match result {
+                    Ok(results) => results,
+                    Err(e) => vec![WorkspaceBatchResult { repo: "Workspace".into(), result: Err(e) }],
+                };
+                Message::Workspace(WorkspaceMsg::BatchDone { action: "Run command".into(), results })
+            },
+        )
+    }
+
+    /// Saved Patchwork Git identity, when both the name and email are set.
+    fn saved_git_identity(&self) -> Option<(String, String)> {
+        let name = self.settings.git_identity_name.trim().to_string();
+        let email = self.settings.git_identity_email.trim().to_string();
+        if !name.is_empty() && !email.is_empty() {
+            Some((name, email))
+        } else {
+            None
+        }
     }
 
     pub(crate) fn update_workspace(&mut self, msg: WorkspaceMsg) -> Task<Message> {
@@ -1589,9 +1899,94 @@ impl App {
                 if let Some(id) = self.workspace.active {
                     let _ = self.db.workspace_setting_set(id, "shell", &self.workspace.shell_override);
                     let _ = self.db.workspace_setting_set(id, "editor", &self.workspace.editor_override);
+                    let _ = self.db.workspace_setting_set(id, "command", self.workspace.command.trim());
                     self.toast_success("Workspace settings saved.");
                 }
                 Task::none()
+            }
+            WorkspaceMsg::CommandChanged(v) => {
+                self.workspace.command = v;
+                Task::none()
+            }
+            WorkspaceMsg::BatchFetchAll => self.workspace_batch_sync("Fetch all", false),
+            WorkspaceMsg::BatchPullAll => self.workspace_batch_sync("Pull all", true),
+            WorkspaceMsg::BatchRunCommand => self.workspace_run_command_all(),
+            WorkspaceMsg::BatchOpenEditor => {
+                let repos = self.workspace_active_repos();
+                if repos.is_empty() {
+                    self.toast(BadgeKind::Warning, "Add a repository to the workspace first.");
+                    return Task::none();
+                }
+                let editor = if self.workspace.editor_override.trim().is_empty() {
+                    self.settings.external_editor.clone()
+                } else {
+                    self.workspace.editor_override.clone()
+                };
+                let results = repos
+                    .into_iter()
+                    .map(|(name, path)| {
+                        let result = crate::windows::open_in_editor(std::path::Path::new(&path), &editor).map(|_| format!("Opened {name} in the editor."));
+                        WorkspaceBatchResult { repo: name, result }
+                    })
+                    .collect();
+                self.update_workspace(WorkspaceMsg::BatchDone { action: "Open all in editor".into(), results })
+            }
+            WorkspaceMsg::BatchOpenTerminal => {
+                let repos = self.workspace_active_repos();
+                if repos.is_empty() {
+                    self.toast(BadgeKind::Warning, "Add a repository to the workspace first.");
+                    return Task::none();
+                }
+                let (rows, cols) = {
+                    let (r, c) = self.terminal_ui.last_size;
+                    (r.max(5), c.max(20))
+                };
+                let mut results = Vec::new();
+                let mut last_opened = None;
+                for (name, path) in repos {
+                    match self.terminals.open(std::path::Path::new(&path), Some(name.clone()), rows, cols) {
+                        Ok(id) => {
+                            last_opened = Some(id);
+                            results.push(WorkspaceBatchResult { repo: name, result: Ok("Terminal session started.".into()) });
+                        }
+                        Err(e) => results.push(WorkspaceBatchResult { repo: name, result: Err(e) }),
+                    }
+                }
+                if let Some(id) = last_opened {
+                    let done = self.update_workspace(WorkspaceMsg::BatchDone { action: "Open all in terminal".into(), results });
+                    // Switch to the Terminal route without running its usual "open a fresh
+                    // session" load, because the workspace sessions were just created.
+                    if self.route != Route::Terminal {
+                        self.route_history.push(self.route.clone());
+                        self.anim.begin_route();
+                        self.route = Route::Terminal;
+                        self.settings.last_route = Route::Terminal.to_key();
+                        self.save_settings();
+                    }
+                    self.terminal_ui.active = Some(id);
+                    self.terminal_ui.focused = true;
+                    self.terminal_ui.show_shells = false;
+                    done
+                } else {
+                    self.update_workspace(WorkspaceMsg::BatchDone { action: "Open all in terminal".into(), results })
+                }
+            }
+            WorkspaceMsg::BatchDone { action, results } => {
+                self.workspace.batch_busy = false;
+                let ok = results.iter().filter(|r| r.result.is_ok()).count();
+                let fail = results.len().saturating_sub(ok);
+                let reload = action == "Fetch all" || action == "Pull all";
+                self.workspace.batch_results = results;
+                if fail == 0 {
+                    self.toast_success(format!("{action}: {ok} succeeded."));
+                } else {
+                    self.toast(BadgeKind::Warning, format!("{action}: {ok} succeeded, {fail} failed. See the results below."));
+                }
+                if reload {
+                    self.update_workspace(WorkspaceMsg::RefreshStatuses)
+                } else {
+                    Task::none()
+                }
             }
             WorkspaceMsg::NewTerminal(path) => {
                 self.terminal_ui.cwd = PathBuf::from(path);
@@ -1614,6 +2009,53 @@ impl App {
                 Task::batch(vec![open, nav])
             }
         }
+    }
+}
+
+/// Runs one workspace batch command in a repository folder. Uses PowerShell for powershell/pwsh
+/// overrides, otherwise cmd.exe on Windows and sh elsewhere. Output is trimmed and truncated.
+fn workspace_run_command(command: &str, cwd: &std::path::Path, shell_override: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    let output = {
+        let lower = shell_override.trim().to_ascii_lowercase();
+        let mut cmd = if lower.contains("powershell") || lower.starts_with("pwsh") {
+            let program = shell_override.split_whitespace().next().filter(|p| !p.is_empty()).unwrap_or("powershell");
+            let mut c = std::process::Command::new(program);
+            c.args(["-NoProfile", "-Command", command]);
+            c
+        } else if lower.starts_with("bash") || lower.starts_with("sh ") || lower == "sh" {
+            let program = shell_override.split_whitespace().next().filter(|p| !p.is_empty()).unwrap_or("bash");
+            let mut c = std::process::Command::new(program);
+            c.args(["-lc", command]);
+            c
+        } else {
+            let mut c = std::process::Command::new("cmd.exe");
+            c.args(["/D", "/S", "/C", command]);
+            c
+        };
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+        cmd.current_dir(cwd).output()
+    };
+    #[cfg(not(windows))]
+    let output = std::process::Command::new("sh").args(["-c", command]).current_dir(cwd).output();
+    let output = output.map_err(|e| format!("Could not start command: {e}"))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !err.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&err);
+    }
+    if text.is_empty() {
+        text = if output.status.success() { "Done.".into() } else { format!("Exited with {}", output.status) };
+    }
+    let text = crate::util::truncate(&text, 600);
+    if output.status.success() {
+        Ok(text)
+    } else {
+        Err(text)
     }
 }
 

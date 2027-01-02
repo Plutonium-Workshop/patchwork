@@ -667,6 +667,42 @@ pub struct Workflow {
     pub badge_url: String,
 }
 
+/// Definition of one `workflow_dispatch` input parsed from a workflow YAML file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkflowInputDef {
+    pub name: String,
+    pub description: String,
+    pub required: bool,
+    pub default_value: String,
+    /// `string`, `boolean`, `choice` or `environment`.
+    pub kind: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct WorkflowArtifact {
+    pub id: i64,
+    pub node_id: String,
+    pub name: String,
+    pub size_in_bytes: u64,
+    pub url: String,
+    pub archive_download_url: String,
+    pub expired: bool,
+    pub created_at: Option<String>,
+    pub expires_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProjectItemCandidate {
+    pub node_id: String,
+    pub title: String,
+    pub number: u64,
+    /// `Issue` or `PullRequest`.
+    pub kind: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct WorkflowRef {
@@ -1374,6 +1410,7 @@ pub struct ProjectItemContent {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ProjectItemRepo {
+    #[serde(rename = "nameWithOwner", alias = "name_with_owner")]
     pub name_with_owner: String,
 }
 
@@ -1388,12 +1425,31 @@ pub struct ProjectItem {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ProjectFieldValue {
+    pub field_id: Option<String>,
+    pub data_type: Option<String>,
     pub name: Option<String>,
+    pub option_id: Option<String>,
     pub text: Option<String>,
     pub date: Option<String>,
     pub number: Option<f64>,
     pub single_select: Option<ProjectSingleSelect>,
     pub iteration: Option<ProjectIteration>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProjectFieldOption {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ProjectFieldDef {
+    pub id: String,
+    pub name: String,
+    pub data_type: String,
+    pub options: Vec<ProjectFieldOption>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1418,6 +1474,7 @@ pub struct ProjectV2 {
     pub url: String,
     pub closed: bool,
     pub items: Vec<ProjectItem>,
+    pub fields: Vec<ProjectFieldDef>,
     pub readme: Option<String>,
 }
 

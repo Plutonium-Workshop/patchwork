@@ -3,11 +3,11 @@
 
 use crate::app::App;
 use crate::git::{DiffLineKind, FileDiff};
-use crate::github::types::{Commit, ContentItem, Repo};
+use crate::github::types::{Commit, ContentItem, ProjectFieldDef, ProjectV2, Repo};
 use crate::message::Message;
 use crate::state::{
-    CommandId, IssueMsg, IssuesMsg, Load, PullMsg, PullsMsg, RemoteCommitDetail, RemoteFileContent, RemoteFileView,
-    RemoteMsg, RemoteTab,
+    CommandId, IssueMsg, IssuesMsg, Load, ProjectAddState, ProjectFieldEdit, PullMsg, PullsMsg, RemoteCommitDetail,
+    RemoteFileContent, RemoteFileView, RemoteMsg, RemoteTab,
 };
 use crate::theme::Colors;
 use crate::ui::common::*;
@@ -16,7 +16,7 @@ use crate::util::{format_bytes, format_number, format_timestamp, parse_iso, rela
 use iced::widget::image::Handle;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, image, row, Column, Row};
-use iced::{Alignment, Color, ContentFit, Font, Length};
+use iced::{Alignment, Background, Border, Color, ContentFit, Font, Length};
 
 const BOLD: Font = Font { weight: iced::font::Weight::Bold, ..Font::DEFAULT };
 
@@ -975,9 +975,57 @@ fn tab_releases(app: &App) -> El<'_> {
     Column::new().spacing(12).width(Length::Fill).push(bar).push(list).into()
 }
 
+fn project_field_value(item: &crate::github::types::ProjectItem, field: &ProjectFieldDef) -> String {
+    let matched = item.field_values.iter().find(|fv| {
+        fv.field_id.as_deref() == Some(field.id.as_str()) || fv.name.as_deref() == Some(field.name.as_str())
+    });
+    let Some(fv) = matched else { return String::new() };
+    if let Some(sel) = &fv.single_select {
+        return sel.name.clone().unwrap_or_default();
+    }
+    if let Some(text) = &fv.text {
+        return text.clone();
+    }
+    if let Some(date) = &fv.date {
+        return date.clone();
+    }
+    if let Some(number) = fv.number {
+        return if number.fract() == 0.0 { format!("{number:.0}") } else { format!("{number}") };
+    }
+    if let Some(iter) = &fv.iteration {
+        return iter.title.clone().unwrap_or_default();
+    }
+    String::new()
+}
+
+fn project_status_field(project: &ProjectV2) -> Option<&ProjectFieldDef> {
+    project
+        .fields
+        .iter()
+        .find(|f| f.data_type == "SINGLE_SELECT" && f.name.eq_ignore_ascii_case("Status"))
+        .or_else(|| project.fields.iter().find(|f| f.data_type == "SINGLE_SELECT"))
+}
+
+fn project_field_editable(field: &ProjectFieldDef) -> bool {
+    matches!(field.data_type.as_str(), "TEXT" | "NUMBER" | "DATE" | "SINGLE_SELECT")
+}
+
+#[derive(Clone, PartialEq)]
+struct ProjectCandidateOpt {
+    node_id: String,
+    label: String,
+}
+
+impl std::fmt::Display for ProjectCandidateOpt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
 fn tab_projects(app: &App) -> El<'_> {
     let c = &app.colors;
     let r = &app.remote;
+    let signed_in = app.signed_in();
     let list: El<'_> = state(c, &r.projects, |projects| {
         if projects.is_empty() {
             return empty(
@@ -989,6 +1037,7 @@ fn tab_projects(app: &App) -> El<'_> {
         }
         let mut col = Column::new().spacing(10).width(Length::Fill);
         for project in projects {
+            let status_field = project_status_field(project);
             let mut head = Row::new()
                 .spacing(8)
                 .align_y(Alignment::Center)
@@ -999,8 +1048,16 @@ fn tab_projects(app: &App) -> El<'_> {
                     if project.closed { "Closed" } else { "Open" },
                     if project.closed { BadgeKind::Purple } else { BadgeKind::Success },
                 ))
-                .push(hfill())
-                .push(link_btn(c, "Open project", Some(Message::OpenUrl(project.url.clone()))));
+                .push(hfill());
+            if signed_in && !project.closed {
+                head = head.push(btn_sm(
+                    c,
+                    "Add item",
+                    Some(Message::Remote(RemoteMsg::ProjectAddStart(project.id.clone()))),
+                    ButtonKind::Secondary,
+                ));
+            }
+            head = head.push(link_btn(c, "Open project", Some(Message::OpenUrl(project.url.clone()))));
             let mut inner = Column::new().spacing(8).width(Length::Fill).push(head);
             if let Some(desc) = project.short_description.as_deref().filter(|d| !d.trim().is_empty()) {
                 inner = inner.push(muted(c, desc.to_string()));
@@ -1008,11 +1065,23 @@ fn tab_projects(app: &App) -> El<'_> {
             if let Some(readme) = project.readme.as_deref().filter(|d| !d.trim().is_empty()) {
                 inner = inner.push(markdown_view(c, clip(readme, 1200)));
             }
+            if !signed_in {
+                inner = inner.push(small(c, "Sign in to add items, move columns and edit project fields."));
+            }
+            if r.project_busy {
+                inner = inner.push(small(c, "Updating project…"));
+            }
+            if let Some(edit) = r.project_edit.as_ref().filter(|e| e.project_id == project.id) {
+                inner = inner.push(project_edit_panel(c, edit));
+            }
+            if let Some(add) = r.project_add.as_ref().filter(|a| a.project_id == project.id) {
+                inner = inner.push(project_add_panel(c, add));
+            }
             inner = inner.push(h3(c, format!("Items ({})", project.items.len())));
             if project.items.is_empty() {
                 inner = inner.push(small(c, "This project has no items."));
             } else {
-                let mut items = Column::new().spacing(4).width(Length::Fill);
+                let mut items = Column::new().spacing(8).width(Length::Fill);
                 for item in &project.items {
                     let mut rowc = Row::new().spacing(8).align_y(Alignment::Center);
                     if let Some(content) = &item.content {
@@ -1036,12 +1105,85 @@ fn tab_projects(app: &App) -> El<'_> {
                     } else {
                         rowc = rowc.push(small(c, "Draft item without linked content"));
                     }
-                    for fv in &item.field_values {
-                        if let (Some(name), Some(val)) = (&fv.name, &fv.text) {
-                            rowc = rowc.push(small(c, format!("{name}: {val}")));
+                    let mut item_col = Column::new().spacing(4).width(Length::Fill).push(rowc);
+                    // Field values with inline edit controls.
+                    let mut field_rows = Column::new().spacing(3).width(Length::Fill);
+                    let mut has_fields = false;
+                    for field in &project.fields {
+                        if field.name.is_empty() {
+                            continue;
+                        }
+                        let editable = signed_in && project_field_editable(field);
+                        let value = project_field_value(item, field);
+                        if !editable && value.is_empty() {
+                            continue;
+                        }
+                        let mut field_row = Row::new()
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .push(container(small(c, format!("{}: {}", field.name, if value.is_empty() { "—" } else { value.as_str() }))).width(Length::Fill));
+                        if editable && !project.closed {
+                            let edit = ProjectFieldEdit {
+                                project_id: project.id.clone(),
+                                item_id: item.id.clone(),
+                                field_id: field.id.clone(),
+                                field_name: field.name.clone(),
+                                data_type: field.data_type.clone(),
+                                options: field.options.clone(),
+                                value,
+                                busy: false,
+                                error: None,
+                            };
+                            field_row = field_row.push(btn_sm(
+                                c,
+                                "Edit",
+                                Some(Message::Remote(RemoteMsg::ProjectEditField(edit))),
+                                ButtonKind::Ghost,
+                            ));
+                        }
+                        field_rows = field_rows.push(field_row);
+                        has_fields = true;
+                    }
+                    if has_fields {
+                        item_col = item_col.push(field_rows);
+                    }
+                    // Column/status quick move controls.
+                    if signed_in && !project.closed {
+                        if let Some(status) = status_field {
+                            if !status.options.is_empty() {
+                                let current = project_field_value(item, status);
+                                let mut move_row = Row::new().spacing(6).align_y(Alignment::Center).push(small(c, "Move:"));
+                                for option in &status.options {
+                                    if option.name == current || option.id == current {
+                                        move_row = move_row.push(badge(c, format!("● {}", option.name), BadgeKind::Accent));
+                                    } else {
+                                        let msg = if r.project_busy {
+                                            None
+                                        } else {
+                                            Some(Message::Remote(RemoteMsg::ProjectMoveStatus {
+                                                project_id: project.id.clone(),
+                                                item_id: item.id.clone(),
+                                                option_id: option.id.clone(),
+                                            }))
+                                        };
+                                        move_row = move_row.push(btn_sm(c, option.name.as_str(), msg, ButtonKind::Ghost));
+                                    }
+                                }
+                                item_col = item_col.push(move_row);
+                            }
                         }
                     }
-                    items = items.push(rowc);
+                    let cc = *c;
+                    items = items.push(
+                        container(item_col)
+                            .padding([6, 8])
+                            .width(Length::Fill)
+                            .style(move |_t| iced::widget::container::Style {
+                                background: Some(Background::Color(cc.input_bg)),
+                                border: Border { color: cc.border, width: 1.0, radius: 10.0.into() },
+                                ..Default::default()
+                            }),
+                    );
                 }
                 inner = inner.push(items);
             }
@@ -1050,7 +1192,144 @@ fn tab_projects(app: &App) -> El<'_> {
         col.into()
     });
 
-    Column::new().spacing(12).width(Length::Fill).push(list).into()
+    let mut outer = Column::new().spacing(12).width(Length::Fill);
+    if let Some(err) = &r.project_error {
+        outer = outer.push(error_box(c, err.as_str(), None));
+    }
+    outer.push(list).into()
+}
+
+fn project_add_panel<'a>(c: &Colors, add: &'a ProjectAddState) -> El<'a> {
+    let cc = *c;
+    let head = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("plus", 14.0, c.accent))
+        .push(h3(c, "Add item from this repository"))
+        .push(hfill())
+        .push(btn_sm(
+            c,
+            "Cancel",
+            (!add.busy).then_some(Message::Remote(RemoteMsg::ProjectAddCancel)),
+            ButtonKind::Ghost,
+        ));
+    let mut col = Column::new().spacing(8).width(Length::Fill).push(head);
+    if let Some(err) = &add.error {
+        col = col.push(error_box(c, err.as_str(), None));
+    }
+    match &add.candidates {
+        Load::Idle | Load::Loading => col = col.push(loading(c, "Loading issues and pull requests…")),
+        Load::Failed(e) => col = col.push(error_box(c, e.as_str(), None)),
+        Load::Ready(list) => {
+            if list.is_empty() {
+                col = col.push(small(c, "This repository has no open issues or pull requests to add."));
+            } else {
+                let options: Vec<ProjectCandidateOpt> = list
+                    .iter()
+                    .map(|cand| ProjectCandidateOpt {
+                        node_id: cand.node_id.clone(),
+                        label: format!("{} #{} · {}", if cand.kind == "PullRequest" { "PR" } else { "Issue" }, cand.number, cand.title),
+                    })
+                    .collect();
+                let selected = add
+                    .selected
+                    .as_ref()
+                    .and_then(|id| options.iter().find(|o| &o.node_id == id).cloned());
+                let picker = pick(c, options, selected, "Choose an issue or pull request", |o: ProjectCandidateOpt| {
+                    Message::Remote(RemoteMsg::ProjectAddSelect(o.node_id))
+                });
+                let row = Row::new()
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .push(container(picker).width(Length::Fill))
+                    .push(btn_sm(
+                        c,
+                        if add.busy { "Adding…" } else { "Add to project" },
+                        (!add.busy && add.selected.is_some()).then_some(Message::Remote(RemoteMsg::ProjectAddSubmit)),
+                        ButtonKind::Primary,
+                    ));
+                col = col.push(row);
+            }
+        }
+    }
+    container(col)
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(move |_t| iced::widget::container::Style {
+            background: Some(Background::Color(cc.elevated)),
+            border: Border { color: cc.border, width: 1.0, radius: 12.0.into() },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn project_edit_panel<'a>(c: &Colors, edit: &'a ProjectFieldEdit) -> El<'a> {
+    let cc = *c;
+    let kind_label = edit.data_type.replace('_', " ").to_ascii_lowercase();
+    let head = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("edit", 14.0, c.accent))
+        .push(h3(c, format!("Edit {}", edit.field_name)))
+        .push(badge(c, kind_label, BadgeKind::Neutral))
+        .push(hfill())
+        .push(btn_sm(
+            c,
+            "Cancel",
+            (!edit.busy).then_some(Message::Remote(RemoteMsg::ProjectEditCancel)),
+            ButtonKind::Ghost,
+        ));
+    let mut col = Column::new().spacing(8).width(Length::Fill).push(head);
+    if let Some(err) = &edit.error {
+        col = col.push(error_box(c, err.as_str(), None));
+    }
+    let control: El<'a> = match edit.data_type.as_str() {
+        "SINGLE_SELECT" => {
+            let options: Vec<String> = edit.options.iter().map(|o| o.name.clone()).collect();
+            let selected = edit
+                .options
+                .iter()
+                .find(|o| o.id == edit.value || o.name == edit.value)
+                .map(|o| o.name.clone())
+                .or_else(|| if edit.value.trim().is_empty() { None } else { Some(edit.value.clone()) });
+            container(pick(c, options, selected, "Choose an option", |v: String| {
+                Message::Remote(RemoteMsg::ProjectEditValue(v))
+            }))
+            .width(Length::Fixed(280.0))
+            .into()
+        }
+        _ => {
+            let placeholder = match edit.data_type.as_str() {
+                "NUMBER" => "Number",
+                "DATE" => "YYYY-MM-DD",
+                _ => "Value",
+            };
+            container(input(c, placeholder, &edit.value, |v| Message::Remote(RemoteMsg::ProjectEditValue(v))))
+                .width(Length::Fixed(320.0))
+                .into()
+        }
+    };
+    let row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(control)
+        .push(btn_sm(
+            c,
+            if edit.busy { "Saving…" } else { "Save field" },
+            (!edit.busy).then_some(Message::Remote(RemoteMsg::ProjectEditSubmit)),
+            ButtonKind::Primary,
+        ));
+    col = col.push(row);
+    col = col.push(small(c, "The field is updated in GitHub with the Projects v2 GraphQL API."));
+    container(col)
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(move |_t| iced::widget::container::Style {
+            background: Some(Background::Color(cc.elevated)),
+            border: Border { color: cc.border, width: 1.0, radius: 12.0.into() },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn error_row<'a>(c: &Colors, prefix: &str, e: &str) -> El<'a> {

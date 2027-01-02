@@ -109,17 +109,37 @@ query($owner: String!, $name: String!) {
             }
             fieldValues(first: 20) {
               nodes {
-                ... on ProjectV2ItemFieldTextValue { text }
-                ... on ProjectV2ItemFieldNumberValue { number }
-                ... on ProjectV2ItemFieldDateValue { date }
-                ... on ProjectV2ItemFieldSingleSelectValue { name }
-                ... on ProjectV2ItemFieldIterationValue { title }
+                ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { id name dataType } } }
+                ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2FieldCommon { id name dataType } } }
+                ... on ProjectV2ItemFieldDateValue { date field { ... on ProjectV2FieldCommon { id name dataType } } }
+                ... on ProjectV2ItemFieldSingleSelectValue { name optionId field { ... on ProjectV2FieldCommon { id name dataType } } }
+                ... on ProjectV2ItemFieldIterationValue { title field { ... on ProjectV2FieldCommon { id name dataType } } }
               }
             }
           }
         }
+        fields(first: 50) {
+          nodes {
+            ... on ProjectV2FieldCommon { id name dataType }
+            ... on ProjectV2SingleSelectField { options { id name } }
+          }
+        }
       }
     }
+  }
+}"#;
+
+const ADD_PROJECT_ITEM: &str = r#"
+mutation($projectId: ID!, $contentId: ID!) {
+  addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) {
+    item { id }
+  }
+}"#;
+
+const UPDATE_PROJECT_FIELD: &str = r#"
+mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $value: ProjectV2FieldValue!) {
+  updateProjectV2ItemFieldValue(input: { projectId: $projectId, itemId: $itemId, fieldId: $fieldId, value: $value }) {
+    projectV2Item { id }
   }
 }"#;
 
@@ -237,11 +257,17 @@ struct RawProject {
     closed: bool,
     readme: Option<String>,
     items: RawItems,
+    fields: RawFields,
 }
 
 #[derive(Deserialize)]
 struct RawItems {
     nodes: Vec<RawItem>,
+}
+
+#[derive(Deserialize)]
+struct RawFields {
+    nodes: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -367,6 +393,34 @@ impl GitHub {
                 url: p.url,
                 closed: p.closed,
                 readme: p.readme,
+                fields: p
+                    .fields
+                    .nodes
+                    .into_iter()
+                    .filter_map(|f| {
+                        let id = f.get("id").and_then(|v| v.as_str())?.to_string();
+                        let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let data_type = f.get("dataType").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let options = f
+                            .get("options")
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|o| {
+                                        Some(ProjectFieldOption {
+                                            id: o.get("id")?.as_str()?.to_string(),
+                                            name: o.get("name")?.as_str()?.to_string(),
+                                        })
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        Some(ProjectFieldDef { id, name, data_type, options })
+                    })
+                    .collect(),
                 items: p
                     .items
                     .nodes
@@ -385,16 +439,34 @@ impl GitHub {
                             .nodes
                             .into_iter()
                             .filter_map(|fv| {
-                                if !fv.is_object() {
+                                let field = fv.get("field");
+                                let field_id = field.and_then(|f| f.get("id")).and_then(|v| v.as_str()).map(|s| s.to_string());
+                                let name = field.and_then(|f| f.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string());
+                                let data_type = field.and_then(|f| f.get("dataType")).and_then(|v| v.as_str()).map(|s| s.to_string());
+                                let text = fv.get("text").and_then(|v| v.as_str()).map(|s| s.to_string());
+                                let date = fv.get("date").and_then(|v| v.as_str()).map(|s| s.to_string());
+                                let number = fv.get("number").and_then(|v| v.as_f64());
+                                let iteration = fv.get("title").and_then(|v| v.as_str()).map(|t| ProjectIteration { title: Some(t.to_string()) });
+                                let single_name = if data_type.as_deref() == Some("SINGLE_SELECT") || fv.get("optionId").is_some() {
+                                    fv.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
+                                } else {
+                                    None
+                                };
+                                let option_id = fv.get("optionId").and_then(|v| v.as_str()).map(|s| s.to_string());
+                                let single_select = single_name.clone().map(|n| ProjectSingleSelect { name: Some(n) });
+                                if field_id.is_none() && text.is_none() && date.is_none() && number.is_none() && single_select.is_none() && iteration.is_none() {
                                     return None;
                                 }
                                 Some(ProjectFieldValue {
-                                    name: fv.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                                    text: fv.get("text").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                                    date: fv.get("date").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                                    number: fv.get("number").and_then(|v| v.as_f64()),
-                                    single_select: fv.get("name").and_then(|v| v.as_str()).map(|n| ProjectSingleSelect { name: Some(n.to_string()) }),
-                                    iteration: fv.get("title").and_then(|v| v.as_str()).map(|t| ProjectIteration { title: Some(t.to_string()) }),
+                                    field_id,
+                                    data_type,
+                                    name,
+                                    option_id,
+                                    text,
+                                    date,
+                                    number,
+                                    single_select,
+                                    iteration,
                                 })
                             })
                             .collect();
@@ -403,6 +475,65 @@ impl GitHub {
                     .collect(),
             })
             .collect())
+    }
+
+    /// Adds an issue or pull request (by node ID) to a Projects v2 board.
+    pub async fn project_add_item(&self, project_id: &str, content_id: &str) -> Result<String, ApiError> {
+        let data: Value = self
+            .graphql(ADD_PROJECT_ITEM, json!({ "projectId": project_id, "contentId": content_id }))
+            .await?;
+        Ok(data
+            .pointer("/addProjectV2ItemById/item/id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string())
+    }
+
+    /// Updates one field of a Projects v2 item. `value` is a `ProjectV2FieldValue` object.
+    pub async fn project_update_item_field(&self, project_id: &str, item_id: &str, field_id: &str, value: Value) -> Result<(), ApiError> {
+        let _: Value = self
+            .graphql(
+                UPDATE_PROJECT_FIELD,
+                json!({
+                    "projectId": project_id,
+                    "itemId": item_id,
+                    "fieldId": field_id,
+                    "value": value,
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Builds the GraphQL `ProjectV2FieldValue` input for a field edit. `raw` is the user's
+    /// text or the selected option ID/name for single-select fields.
+    pub fn project_field_value_input(data_type: &str, raw: &str, options: &[ProjectFieldOption]) -> Result<Value, String> {
+        let raw = raw.trim();
+        match data_type.to_ascii_uppercase().as_str() {
+            "NUMBER" => {
+                let n: f64 = raw.parse().map_err(|_| "Enter a valid number.".to_string())?;
+                Ok(json!({ "number": n }))
+            }
+            "DATE" => {
+                if raw.is_empty() {
+                    return Err("Enter a date as YYYY-MM-DD.".into());
+                }
+                Ok(json!({ "date": raw }))
+            }
+            "SINGLE_SELECT" => {
+                let option = options
+                    .iter()
+                    .find(|o| o.id == raw || o.name == raw)
+                    .ok_or_else(|| "Choose one of the available options.".to_string())?;
+                Ok(json!({ "singleSelectOptionId": option.id }))
+            }
+            _ => {
+                if raw.is_empty() {
+                    return Err("Enter a value for this field.".into());
+                }
+                Ok(json!({ "text": raw }))
+            }
+        }
     }
 
     /// Queries the GraphQL-specific rate limit bucket.
@@ -461,5 +592,27 @@ mod tests {
         assert!(!pinned.is_private);
         assert_eq!(pinned.primary_language.as_ref().unwrap().name, "Rust");
         assert_eq!(pinned.primary_language.as_ref().unwrap().color.as_deref(), Some("#dea584"));
+    }
+
+    #[test]
+    fn project_field_value_inputs_match_data_types() {
+        let options = vec![
+            ProjectFieldOption { id: "opt_todo".into(), name: "Todo".into() },
+            ProjectFieldOption { id: "opt_done".into(), name: "Done".into() },
+        ];
+        assert_eq!(
+            GitHub::project_field_value_input("SINGLE_SELECT", "Done", &options).unwrap(),
+            json!({ "singleSelectOptionId": "opt_done" })
+        );
+        assert_eq!(
+            GitHub::project_field_value_input("SINGLE_SELECT", "opt_todo", &options).unwrap(),
+            json!({ "singleSelectOptionId": "opt_todo" })
+        );
+        assert_eq!(GitHub::project_field_value_input("TEXT", "hello", &[]).unwrap(), json!({ "text": "hello" }));
+        assert_eq!(GitHub::project_field_value_input("NUMBER", "3.5", &[]).unwrap(), json!({ "number": 3.5 }));
+        assert_eq!(GitHub::project_field_value_input("DATE", "2027-01-02", &[]).unwrap(), json!({ "date": "2027-01-02" }));
+        assert!(GitHub::project_field_value_input("NUMBER", "abc", &[]).is_err());
+        assert!(GitHub::project_field_value_input("SINGLE_SELECT", "Missing", &options).is_err());
+        assert!(GitHub::project_field_value_input("TEXT", "   ", &[]).is_err());
     }
 }

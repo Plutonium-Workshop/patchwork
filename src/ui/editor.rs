@@ -30,6 +30,8 @@ pub fn view(app: &App) -> El<'_> {
     };
 
     let can_save = active.map(|f| f.is_dirty() && !f.loading && !app.editor.saving).unwrap_or(false);
+    let can_save_all = app.editor.files.iter().any(|f| f.is_dirty() && !f.loading) && !app.editor.saving;
+    let is_markdown = active.map(is_markdown_file).unwrap_or(false);
     // Material 3 page heading: title and supporting line, then one action row that fits
     // beside the widest sidebar.
     let title_row = Row::new()
@@ -50,11 +52,34 @@ pub fn view(app: &App) -> El<'_> {
     ));
     actions = actions.push(common::btn_icon_sm(
         c,
+        "save",
+        "Save all",
+        if can_save_all { Some(Message::Editor(EditorMsg::SaveAll)) } else { None },
+        ButtonKind::Secondary,
+    ));
+    actions = actions.push(common::btn_icon_sm(
+        c,
         "search",
         "Find",
         Some(Message::Editor(EditorMsg::ToggleFind)),
         if app.editor.find_open { ButtonKind::Subtle } else { ButtonKind::Ghost },
     ));
+    actions = actions.push(common::btn_icon_sm(
+        c,
+        "arrow-right",
+        "Go to line",
+        active.map(|_| Message::Editor(EditorMsg::ToggleGoto)),
+        if app.editor.goto_open { ButtonKind::Subtle } else { ButtonKind::Ghost },
+    ));
+    if is_markdown {
+        actions = actions.push(common::btn_icon_sm(
+            c,
+            "eye",
+            if app.editor.markdown_preview { "Source preview" } else { "Markdown preview" },
+            Some(Message::Editor(EditorMsg::ToggleMarkdownPreview)),
+            if app.editor.markdown_preview { ButtonKind::Subtle } else { ButtonKind::Ghost },
+        ));
+    }
     actions = actions.push(common::btn_icon_sm(
         c,
         "refresh",
@@ -242,6 +267,9 @@ fn main_area(app: &App) -> El<'_> {
         col = col.push(common::error_box(c, err, retry));
     }
 
+    if app.editor.goto_open {
+        col = col.push(goto_bar(app));
+    }
     if app.editor.find_open {
         col = col.push(find_bar(app));
     }
@@ -250,6 +278,39 @@ fn main_area(app: &App) -> El<'_> {
     col = col.push(status_bar(app, file));
 
     col.into()
+}
+
+fn goto_bar(app: &App) -> El<'_> {
+    let c = &app.colors;
+    let cc = *c;
+    let line_count = app.editor.active_file().map(|f| f.content.line_count()).unwrap_or(0);
+    let row = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("arrow-right", 14.0, c.text_muted))
+        .push(common::small(c, format!("Line number (1–{})", line_count.max(1))))
+        .push(container(common::input(c, "Line number", &app.editor.goto_line, |v| Message::Editor(EditorMsg::GotoLine(v)))).width(Length::Fixed(140.0)))
+        .push(common::btn_sm(
+            c,
+            "Go",
+            if app.editor.goto_line.trim().is_empty() { None } else { Some(Message::Editor(EditorMsg::GotoLineSubmit)) },
+            ButtonKind::Primary,
+        ))
+        .push(common::btn_sm(c, "Done", Some(Message::Editor(EditorMsg::CloseGoto)), ButtonKind::Ghost));
+    container(row)
+        .padding(10)
+        .width(Length::Fill)
+        .style(move |_t| iced::widget::container::Style {
+            background: Some(iced::Background::Color(cc.surface)),
+            border: iced::Border { color: cc.border, width: 1.0, radius: 7.0.into() },
+            ..iced::widget::container::Style::default()
+        })
+        .into()
+}
+
+fn is_markdown_file(file: &OpenFile) -> bool {
+    let hint = hint_for(file).to_ascii_lowercase();
+    hint.ends_with(".md") || hint.ends_with(".markdown") || hint.ends_with(".mdx")
 }
 
 fn find_bar(app: &App) -> El<'_> {
@@ -313,9 +374,15 @@ fn editor_pane<'a>(app: &'a App, file: &'a OpenFile) -> El<'a> {
     let mono = Font::with_name(crate::theme::FONT_MONO);
     let id = file.id;
 
+    let wrap = if app.settings.editor_word_wrap {
+        iced::widget::text::Wrapping::Word
+    } else {
+        iced::widget::text::Wrapping::None
+    };
     let editor: El<'a> = text_editor(&file.content)
         .placeholder("Start typing…")
         .on_action(move |action| Message::Editor(EditorMsg::Action(id, action)))
+        .wrapping(wrap)
         .padding(12)
         .size(font_size)
         .font(mono)
@@ -323,13 +390,27 @@ fn editor_pane<'a>(app: &'a App, file: &'a OpenFile) -> El<'a> {
         .style(move |_t, _s| style::editor(&cc))
         .into();
 
+    let right_label = if is_markdown_file(file) && app.editor.markdown_preview {
+        "Markdown preview on the right (read-only)"
+    } else {
+        "Highlighted preview on the right (read-only)"
+    };
     let toolbar = Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
         .push(icons::icon("edit", 13.0, c.text_muted))
-        .push(common::small(c, "Editable file on the left · syntax-highlighted preview on the right (read-only)"))
+        .push(common::small(c, format!("Editable file on the left · {right_label}")))
         .push(common::hfill())
-        .push(common::small(c, format!("Font size {:.0} · {}", font_size, syntax::language_name(&hint_for(file)))));
+        .push(common::small(
+            c,
+            format!(
+                "Font {:.0} · Tabs {} · Wrap {} · {}",
+                font_size,
+                app.settings.editor_tab_size,
+                if app.settings.editor_word_wrap { "on" } else { "off" },
+                syntax::language_name(&hint_for(file))
+            ),
+        ));
 
     let preview = preview_pane(app, file);
     let panes = Row::new()
@@ -361,15 +442,36 @@ fn preview_pane<'a>(app: &'a App, file: &'a OpenFile) -> El<'a> {
     let text_value = file.content.text();
     let hint = hint_for(file);
 
+    let is_markdown = is_markdown_file(file);
+    let markdown_mode = is_markdown && app.editor.markdown_preview;
     let head = Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
         .push(icons::icon("eye", 13.0, c.text_muted))
-        .push(common::small(c, format!("Highlighted preview · {}", syntax::language_name(&hint))))
+        .push(common::small(
+            c,
+            if markdown_mode {
+                "Markdown preview".to_string()
+            } else {
+                format!("Highlighted preview · {}", syntax::language_name(&hint))
+            },
+        ))
         .push(common::hfill())
         .push(common::small(c, "Read-only"));
 
     let mut col = Column::new().spacing(6).padding(10).width(Length::Fill).push(head);
+    if markdown_mode {
+        if text_value.len() > PREVIEW_MAX_BYTES {
+            col = col.push(common::small(
+                c,
+                format!("File is {} bytes; Markdown preview is limited to {} KB. Switch to Source preview or keep editing on the left.", text_value.len(), PREVIEW_MAX_BYTES / 1000),
+            ));
+            return col.into();
+        }
+        let doc = common::markdown_view(c, &text_value);
+        col = col.push(common::scroll(c, container(doc).padding([2, 4]).width(Length::Fill)));
+        return col.into();
+    }
 
     if text_value.len() > PREVIEW_MAX_BYTES {
         col = col.push(common::small(
@@ -387,14 +489,17 @@ fn preview_pane<'a>(app: &'a App, file: &'a OpenFile) -> El<'a> {
     if lines.len() > PREVIEW_MAX_LINES {
         col = col.push(common::small(c, format!("Showing the first {PREVIEW_MAX_LINES} of {} lines.", lines.len())));
     }
+    let show_numbers = app.settings.editor_show_line_numbers;
     let mut code = Column::new().spacing(0).width(Length::Fill);
     for (idx, spans) in lines.iter().take(PREVIEW_MAX_LINES).enumerate() {
         let mut line_row = Row::new().spacing(10).align_y(Alignment::Center);
-        line_row = line_row.push(
-            container(text(format!("{:>4}", idx + 1)).size(font_size - 1.0).color(c.text_muted).font(mono))
-                .width(Length::Fixed(36.0))
-                .align_x(Alignment::End),
-        );
+        if show_numbers {
+            line_row = line_row.push(
+                container(text(format!("{:>4}", idx + 1)).size(font_size - 1.0).color(c.text_muted).font(mono))
+                    .width(Length::Fixed(36.0))
+                    .align_x(Alignment::End),
+            );
+        }
         let mut code_row = Row::new().spacing(0);
         if spans.is_empty() {
             code_row = code_row.push(text(" ".to_string()).size(font_size).font(mono));

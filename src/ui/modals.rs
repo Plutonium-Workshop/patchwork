@@ -7,7 +7,7 @@ use crate::message::Message;
 use crate::state::*;
 use crate::theme::Colors;
 use crate::ui::common::{self, El};
-use crate::ui::style::{BadgeKind, ButtonKind};
+use crate::ui::style::{self, BadgeKind, ButtonKind};
 use iced::font::Weight;
 use iced::widget::{container, scrollable, Column, Row};
 use iced::{Alignment, Font, Length};
@@ -26,8 +26,8 @@ pub fn view(app: &App) -> Option<El<'_>> {
     let el = match m {
         Modal::Confirm(d) => confirm_view(c, d),
         Modal::CreateRepo(f) => create_repo_view(c, f),
-        Modal::NewIssue(f) => new_issue_view(c, f),
-        Modal::NewPull(f) => new_pull_view(c, f),
+        Modal::NewIssue(f) => new_issue_view(app, f),
+        Modal::NewPull(f) => new_pull_view(app, f),
         Modal::Clone(f) => clone_view(c, f, &app.settings.clone_dir, &app.clone_ui),
         Modal::Branch(f) => branch_view(c, f),
         Modal::Workspace(f) => workspace_view(c, f),
@@ -68,6 +68,114 @@ fn input<'a>(c: &Colors, placeholder: &str, value: &str, mk: impl Fn(String) -> 
 
 fn secret_input<'a>(c: &Colors, placeholder: &str, value: &str, mk: impl Fn(String) -> ModalMsg + 'a) -> El<'a> {
     common::input_secret(c, placeholder, value, move |v| wrap(mk(v)))
+}
+
+/// Reusable multi-line Markdown composer with Write/Preview modes, file attachments, drag-and-drop
+/// feedback and user-controlled height. The editor content lives on `App` so typing keeps its
+/// cursor; the form's Markdown string is synced after each action.
+fn markdown_composer<'a>(app: &'a App, placeholder: &'a str) -> El<'a> {
+    let c = &app.colors;
+    let cc = *c;
+    let comp = &app.composer;
+    let text_body = comp.text();
+
+    let smaller = (comp.height > crate::composer::MIN_HEIGHT)
+        .then(|| wrap(ModalMsg::ComposerHeight(comp.height - 40.0)));
+    let larger = (comp.height < crate::composer::MAX_HEIGHT)
+        .then(|| wrap(ModalMsg::ComposerHeight(comp.height + 40.0)));
+    let tools = Row::new()
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .push(common::btn_sm(
+            c,
+            "Write",
+            Some(wrap(ModalMsg::ComposerPreview(false))),
+            if comp.preview { ButtonKind::Ghost } else { ButtonKind::Subtle },
+        ))
+        .push(common::btn_sm(
+            c,
+            "Preview",
+            Some(wrap(ModalMsg::ComposerPreview(true))),
+            if comp.preview { ButtonKind::Subtle } else { ButtonKind::Ghost },
+        ))
+        .push(common::hfill())
+        .push(common::btn_sm(c, "Attach file…", Some(wrap(ModalMsg::ComposerAttach)), ButtonKind::Secondary))
+        .push(common::btn_sm(c, "−", smaller, ButtonKind::Ghost))
+        .push(common::small(c, format!("{:.0} px", comp.height)))
+        .push(common::btn_sm(c, "+", larger, ButtonKind::Ghost));
+
+    let mut col = Column::new().spacing(6).width(Length::Fill).push(tools);
+    if comp.drop_hover {
+        let accent = c.accent;
+        let soft = c.accent_soft;
+        col = col.push(
+            container(common::text("Drop the file to attach it to this description".to_string()).size(12.0).color(accent))
+                .padding([7, 10])
+                .width(Length::Fill)
+                .style(move |_t| container::Style {
+                    background: Some(iced::Background::Color(soft)),
+                    border: iced::Border { color: accent, width: 1.0, radius: 8.0.into() },
+                    ..container::Style::default()
+                }),
+        );
+    }
+
+    let area: El<'a> = if comp.preview {
+        let inner = container(common::markdown_view(c, &text_body))
+            .padding(12)
+            .width(Length::Fill);
+        let scroller = scrollable(inner)
+            .height(Length::Fixed(comp.height))
+            .style(move |_t, _s| style::scrollable_style(&cc));
+        container(scroller)
+            .width(Length::Fill)
+            .height(Length::Fixed(comp.height))
+            .style(move |_t| container::Style {
+                background: Some(iced::Background::Color(cc.input_bg)),
+                border: iced::Border { color: cc.border, width: 1.0, radius: 8.0.into() },
+                ..container::Style::default()
+            })
+            .into()
+    } else {
+        common::textarea(c, placeholder, &comp.content, comp.height, move |action| wrap(ModalMsg::ComposerAction(action)))
+    };
+    col = col.push(area);
+
+    if !comp.attachments.is_empty() {
+        let mut list = Column::new().spacing(4).width(Length::Fill);
+        for (i, att) in comp.attachments.iter().enumerate() {
+            list = list.push(
+                Row::new()
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .push(common::icons::icon("file", 13.0, c.text_secondary))
+                    .push(common::text(att.name.clone()).size(12.5).color(c.text))
+                    .push(common::small(c, crate::util::format_bytes(att.size)))
+                    .push(common::hfill())
+                    .push(common::btn_sm(
+                        c,
+                        "Remove",
+                        Some(wrap(ModalMsg::ComposerRemoveAttachment(i))),
+                        ButtonKind::Ghost,
+                    )),
+            );
+        }
+        col = col.push(
+            container(list)
+                .padding([7, 10])
+                .width(Length::Fill)
+                .style(move |_t| container::Style {
+                    background: Some(iced::Background::Color(cc.surface)),
+                    border: iced::Border { color: cc.border, width: 1.0, radius: 8.0.into() },
+                    ..container::Style::default()
+                }),
+        );
+    }
+    col = col.push(common::small(
+        c,
+        "Drag and drop a file here, or use Attach file. Text files are inserted as fenced code blocks; other files become Markdown links.",
+    ));
+    col.into()
 }
 
 fn check<'a>(c: &Colors, title: &str, checked: bool, mk: impl Fn(bool) -> ModalMsg + 'a) -> El<'a> {
@@ -186,7 +294,8 @@ fn create_repo_view<'a>(c: &'a Colors, f: &'a CreateRepoForm) -> El<'a> {
 
 // ---------- New issue ----------
 
-fn new_issue_view<'a>(c: &'a Colors, f: &'a NewIssueForm) -> El<'a> {
+fn new_issue_view<'a>(app: &'a App, f: &'a NewIssueForm) -> El<'a> {
+    let c = &app.colors;
     let title = if f.owner.is_empty() || f.repo.is_empty() {
         "New issue".to_string()
     } else {
@@ -215,8 +324,8 @@ fn new_issue_view<'a>(c: &'a Colors, f: &'a NewIssueForm) -> El<'a> {
         .push(field(
             c,
             "Description",
-            input(c, "Describe the issue (Markdown supported)", f.body.as_str(), ModalMsg::IssueBody),
-            Some("Markdown is rendered when the issue is displayed. This field is single-line."),
+            markdown_composer(app, "Describe the issue (Markdown supported)"),
+            Some("Write Markdown, switch to Preview, drag and drop files, or resize the editor."),
         ))
         .push(field(
             c,
@@ -237,7 +346,8 @@ fn new_issue_view<'a>(c: &'a Colors, f: &'a NewIssueForm) -> El<'a> {
 
 // ---------- New pull request ----------
 
-fn new_pull_view<'a>(c: &'a Colors, f: &'a NewPullForm) -> El<'a> {
+fn new_pull_view<'a>(app: &'a App, f: &'a NewPullForm) -> El<'a> {
+    let c = &app.colors;
     let title = if f.owner.is_empty() || f.repo.is_empty() {
         "New pull request".to_string()
     } else {
@@ -265,8 +375,12 @@ fn new_pull_view<'a>(c: &'a Colors, f: &'a NewPullForm) -> El<'a> {
         .push(field(
             c,
             "Description",
-            input(c, "Describe the changes (Markdown supported)", f.body.as_str(), ModalMsg::PullBody),
-            Some(if f.template_loaded { "A pull request template was applied when one exists in the base branch." } else { "Markdown is rendered when the pull request is displayed. This field is single-line." }),
+            markdown_composer(app, "Describe the changes (Markdown supported)"),
+            Some(if f.template_loaded {
+                "A pull request template was applied when one exists in the base branch. Preview your Markdown or attach files below."
+            } else {
+                "Write Markdown, switch to Preview, drag and drop files, or resize the editor."
+            }),
         ))
         .push(check(c, "Create as draft", f.draft, ModalMsg::PullDraft));
     let col = finish_error(col, c, &f.error);
@@ -338,6 +452,19 @@ fn clone_view<'a>(c: &'a Colors, f: &'a CloneForm, default_dir: &'a str, clone_u
             input(c, "Destination folder (optional)", f.dest_dir.as_str(), ModalMsg::CloneDest),
             Some(dest_hint.as_str()),
         ))
+        .push(field(
+            c,
+            "Branch",
+            input(c, "Default branch (optional)", f.branch.as_str(), ModalMsg::CloneBranch),
+            Some("Leave empty to use the remote default branch, or enter one branch such as main."),
+        ))
+        .push(field(
+            c,
+            "Clone depth",
+            input(c, "Full history (optional shallow depth, for example 1)", f.depth.as_str(), ModalMsg::CloneDepth),
+            Some("A positive number creates a shallow clone with only that many recent commits."),
+        ))
+        .push(check(c, "Clone submodules", f.submodules, ModalMsg::CloneSubmodules))
         .push(common::kv(c, "Destination preview", destination));
     let col = finish_error(col, c, &f.error);
     let body = col.push(actions(c, vec![cancel(c, "Cancel"), submit(c, "Clone repository", f.busy, ModalMsg::CloneSubmit)]));

@@ -9,7 +9,9 @@ use crate::cloudflare::{
 };
 use crate::db::CloudflareCredentialRow;
 use crate::message::Message;
-use crate::state::{CloudflareMsg, CloudflareState, CloudflareTab, CommandId, DnsForm, Load};
+use crate::state::{
+    CloudflareMsg, CloudflareState, CloudflareTab, CommandId, DnsExportForm, DnsForm, DnsImportForm, Load,
+};
 use crate::theme::Colors;
 use crate::ui::common::{self, *};
 use crate::ui::style::{self, BadgeKind, ButtonKind};
@@ -978,17 +980,38 @@ fn dns_zone_detail<'a>(c: &'a Colors, cf: &'a CloudflareState, zone: &'a Cloudfl
     if let Load::Ready(records) = &cf.dns_records {
         top = top.push(small(c, format!("{} total", records.len())));
     }
-    top = top.push(hfill()).push(btn_icon(
-        c,
-        "plus",
-        Some("New record"),
-        if cf.dns_form.busy || cf.dns_records.is_loading() {
-            None
-        } else {
-            Some(cmsg(CloudflareMsg::DnsNew))
-        },
-        ButtonKind::Primary,
-    ));
+    top = top.push(hfill())
+        .push(btn_sm(
+            c,
+            "Import",
+            if cf.dns_form.busy || cf.dns_records.is_loading() || cf.dns_import.busy {
+                None
+            } else {
+                Some(cmsg(CloudflareMsg::DnsImportOpen))
+            },
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(
+            c,
+            "Export",
+            if cf.dns_form.busy || cf.dns_records.is_loading() || cf.dns_export.busy {
+                None
+            } else {
+                Some(cmsg(CloudflareMsg::DnsExportOpen))
+            },
+            ButtonKind::Secondary,
+        ))
+        .push(btn_icon(
+            c,
+            "plus",
+            Some("New record"),
+            if cf.dns_form.busy || cf.dns_records.is_loading() {
+                None
+            } else {
+                Some(cmsg(CloudflareMsg::DnsNew))
+            },
+            ButtonKind::Primary,
+        ));
     body = body.push(top);
 
     let mut type_opts: Vec<String> = vec!["All".into()];
@@ -1010,6 +1033,15 @@ fn dns_zone_detail<'a>(c: &'a Colors, cf: &'a CloudflareState, zone: &'a Cloudfl
             )).width(Length::FillPortion(3)))
             .push(container(type_picker).width(Length::FillPortion(1))),
     );
+    if matches!(cf.dns_records, Load::Ready(_)) {
+        body = body.push(dns_selection_bar(c, cf));
+    }
+    if cf.dns_export.open {
+        body = body.push(dns_export_panel(c, &cf.dns_export, &zone.name));
+    }
+    if cf.dns_import.open {
+        body = body.push(dns_import_panel(c, &cf.dns_import, &zone.name));
+    }
     if cf.dns_form.open {
         body = body.push(dns_form(c, &cf.dns_form, &zone.name));
     }
@@ -1058,11 +1090,239 @@ fn dns_zone_detail<'a>(c: &'a Colors, cf: &'a CloudflareState, zone: &'a Cloudfl
     col.into()
 }
 
+fn dns_selection_bar<'a>(c: &'a Colors, cf: &'a CloudflareState) -> El<'a> {
+    let q = cf.dns_query.trim().to_ascii_lowercase();
+    let tf = cf.dns_type.as_str();
+    let visible: Vec<&DnsRecord> = cf
+        .dns_records
+        .ready()
+        .map(|records| {
+            records
+                .iter()
+                .filter(|r| {
+                    let type_ok = tf.is_empty() || tf.eq_ignore_ascii_case("all") || r.rtype.eq_ignore_ascii_case(tf);
+                    let search_ok = q.is_empty()
+                        || r.name.to_ascii_lowercase().contains(&q)
+                        || r.content.to_ascii_lowercase().contains(&q)
+                        || r.rtype.to_ascii_lowercase().contains(&q)
+                        || r.comment.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q);
+                    type_ok && search_ok
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if visible.is_empty() {
+        return Space::new(Length::Shrink, Length::Shrink).into();
+    }
+    let selected = visible.iter().filter(|r| cf.dns_selected.contains(&r.id)).count();
+    let all_selected = selected == visible.len();
+    let busy = cf.busy || cf.dns_form.busy || cf.dns_import.busy || cf.dns_records.is_loading();
+    let mut bar = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(common::check(
+            c,
+            &format!("Select all shown ({})", visible.len()),
+            all_selected,
+            |v| cmsg(CloudflareMsg::DnsSelectAll(v)),
+        ));
+    if selected > 0 {
+        bar = bar.push(badge(c, format!("{selected} selected"), BadgeKind::Accent));
+    }
+    bar = bar
+        .push(hfill())
+        .push(btn_sm(
+            c,
+            "Proxy on",
+            if busy || selected == 0 { None } else { Some(cmsg(CloudflareMsg::DnsBulkProxy(true))) },
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(
+            c,
+            "Proxy off",
+            if busy || selected == 0 { None } else { Some(cmsg(CloudflareMsg::DnsBulkProxy(false))) },
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(
+            c,
+            &format!("Delete selected{}", if selected > 0 { format!(" ({selected})") } else { String::new() }),
+            if busy || selected == 0 { None } else { Some(cmsg(CloudflareMsg::DnsBulkDelete)) },
+            ButtonKind::Danger,
+        ));
+    container(bar)
+        .width(Length::Fill)
+        .padding([6, 8])
+        .style(move |_t| {
+            let cc = *c;
+            style::elevated(&cc)
+        })
+        .into()
+}
+
+fn dns_export_panel<'a>(c: &'a Colors, f: &'a DnsExportForm, zone_name: &str) -> El<'a> {
+    let cc = *c;
+    let mut col = Column::new()
+        .spacing(8)
+        .width(Length::Fill)
+        .push(
+            Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(icons::icon("file", 14.0, c.accent))
+                .push(h3(c, "Export DNS records"))
+                .push(badge(c, zone_name.to_string(), BadgeKind::Neutral))
+                .push(hfill())
+                .push(btn_sm(c, "Close", Some(cmsg(CloudflareMsg::DnsExportClose)), ButtonKind::Ghost)),
+        )
+        .push(small(
+            c,
+            "BIND zone file data. Copy it or save it as a .txt / .zone file. Proxied records carry a \"; proxied\" comment so Patchwork can import them again.",
+        ))
+        .push(row_box(
+            c,
+            text(f.text.clone())
+                .size(11.5)
+                .color(c.text_secondary)
+                .font(common::MONO)
+                .wrapping(Wrapping::Word),
+        ))
+        .push(
+            Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(hfill())
+                .push(btn_sm(
+                    c,
+                    "Copy",
+                    Some(Message::Command(CommandId::CopyText(
+                        "DNS zone export".into(),
+                        f.text.clone(),
+                    ))),
+                    ButtonKind::Secondary,
+                ))
+                .push(btn_sm(
+                    c,
+                    if f.busy { "Saving…" } else { "Save to file…" },
+                    if f.busy { None } else { Some(cmsg(CloudflareMsg::DnsExportSave)) },
+                    ButtonKind::Primary,
+                )),
+        );
+    if let Some(err) = &f.error {
+        col = col.push(error_box(c, err, None));
+    }
+    container(col)
+        .padding(12)
+        .width(Length::Fill)
+        .style(move |_t| style::elevated(&cc))
+        .into()
+}
+
+fn dns_import_panel<'a>(c: &'a Colors, f: &'a DnsImportForm, zone_name: &str) -> El<'a> {
+    let cc = *c;
+    let mut col = Column::new()
+        .spacing(8)
+        .width(Length::Fill)
+        .push(
+            Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(icons::icon("upload", 14.0, c.accent))
+                .push(h3(c, "Import DNS records"))
+                .push(badge(c, zone_name.to_string(), BadgeKind::Neutral))
+                .push(hfill())
+                .push(btn_sm(
+                    c,
+                    "Close",
+                    if f.busy { None } else { Some(cmsg(CloudflareMsg::DnsImportClose)) },
+                    ButtonKind::Ghost,
+                )),
+        )
+        .push(small(
+            c,
+            "Paste BIND zone data, CSV rows, or a JSON array of records, or choose a file. Records are validated before anything is created in Cloudflare.",
+        ));
+    if !f.source_name.trim().is_empty() {
+        col = col.push(small(c, format!("Loaded from {}", f.source_name)));
+    }
+    col = col.push(common::textarea(
+        c,
+        "Paste BIND, CSV or JSON records here…",
+        &f.editor,
+        170.0,
+        |action| cmsg(CloudflareMsg::DnsImportAction(action)),
+    ));
+    col = col.push(
+        Row::new()
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .push(btn_sm(
+                c,
+                "Choose file…",
+                if f.busy { None } else { Some(cmsg(CloudflareMsg::DnsImportPickFile)) },
+                ButtonKind::Secondary,
+            ))
+            .push(hfill())
+            .push(btn_sm(
+                c,
+                if f.busy {
+                    "Importing…".to_string()
+                } else {
+                    format!("Import {} record{}", f.preview.len(), if f.preview.len() == 1 { "" } else { "s" })
+                }
+                .as_str(),
+                if f.busy || f.preview.is_empty() {
+                    None
+                } else {
+                    Some(cmsg(CloudflareMsg::DnsImportSubmit))
+                },
+                ButtonKind::Primary,
+            )),
+    );
+    if let Some(err) = &f.error {
+        col = col.push(error_box(c, err, None));
+    }
+    for warning in f.warnings.iter().take(4) {
+        col = col.push(notice(c, BadgeKind::Warning, warning.clone()));
+    }
+    if !f.preview.is_empty() {
+        col = col.push(small(
+            c,
+            format!("Preview: {} valid record(s) ready to import{}. Import creates new records and does not change existing ones.", f.preview.len(), if f.preview.len() > 25 { "; showing the first 25" } else { "" }),
+        ));
+        let mut list = Column::new().spacing(4).width(Length::Fill);
+        for record in f.preview.iter().take(25) {
+            let mut line = Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(badge(c, record.rtype.clone(), BadgeKind::Accent))
+                .push(text(record.name.clone()).size(12.0).color(c.text).font(SEMI))
+                .push(text(record.content.clone()).size(11.5).color(c.text_secondary).font(common::MONO).wrapping(Wrapping::Word))
+                .push(hfill())
+                .push(small(c, format!("TTL {}", if record.ttl == 1 { "Auto".to_string() } else { record.ttl.to_string() })));
+            if record.proxied {
+                line = line.push(badge(c, "Proxied", BadgeKind::Info));
+            }
+            list = list.push(line);
+        }
+        col = col.push(row_box(c, list));
+    } else if f.error.is_none() && !f.text.trim().is_empty() {
+        col = col.push(small(c, "No valid records were found."));
+    }
+    container(col)
+        .padding(12)
+        .width(Length::Fill)
+        .style(move |_t| style::elevated(&cc))
+        .into()
+}
+
 fn dns_record_row<'a>(c: &'a Colors, cf: &'a CloudflareState, record: &'a DnsRecord) -> El<'a> {
     let busy_proxy = cf.busy || cf.dns_form.busy || cf.dns_records.is_loading();
+    let selected = cf.dns_selected.contains(&record.id);
+    let record_id = record.id.clone();
     let mut top = Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
+        .push(common::check(c, "", selected, move |_| cmsg(CloudflareMsg::DnsToggleSelect(record_id.clone()))))
         .push(badge(c, record.rtype.clone(), BadgeKind::Accent))
         .push(text(record.name.clone()).size(13.0).color(c.text).font(SEMI))
         .push(hfill());
@@ -1681,6 +1941,15 @@ fn pages_deployment_row<'a>(
     dep: &'a PagesDeployment,
 ) -> El<'a> {
     let stage_status = if dep.latest_stage_status.trim().is_empty() { "unknown" } else { dep.latest_stage_status.as_str() };
+    let is_current = project
+        .latest_deployment
+        .as_ref()
+        .map(|d| !d.id.trim().is_empty() && d.id == dep.id)
+        .unwrap_or(false);
+    let rollback_eligible = !dep.id.trim().is_empty()
+        && !is_current
+        && (dep.environment.trim().is_empty() || dep.environment.eq_ignore_ascii_case("production"))
+        && dep.latest_stage_status.eq_ignore_ascii_case("success");
     let mut top = Row::new()
         .spacing(7)
         .align_y(Alignment::Center)
@@ -1690,6 +1959,9 @@ fn pages_deployment_row<'a>(
             badge(c, dep.environment.clone(), BadgeKind::Accent)
         })
         .push(cf_badge(c, stage_status));
+    if is_current {
+        top = top.push(badge(c, "Current", BadgeKind::Success));
+    }
     if let Some(branch) = dep.branch.as_deref().filter(|s| !s.trim().is_empty()) {
         top = top.push(small(c, format!("branch {branch}")));
     }
@@ -1727,6 +1999,21 @@ fn pages_deployment_row<'a>(
                 }))
             },
             ButtonKind::Ghost,
+        ));
+    }
+    if rollback_eligible {
+        actions = actions.push(btn_sm(
+            c,
+            "Rollback",
+            if cf.busy {
+                None
+            } else {
+                Some(cmsg(CloudflareMsg::RollbackPagesDeployment {
+                    project: project.name.clone(),
+                    deployment_id: dep.id.clone(),
+                }))
+            },
+            ButtonKind::Secondary,
         ));
     }
     block = block.push(actions);
@@ -1817,17 +2104,112 @@ fn tunnels_tab<'a>(app: &'a App) -> El<'a> {
                             .push(small(c, "Choose a Tunnel on the left to inspect its connections and remote configuration.")),
                     )
                 };
-                Row::new()
+                let split = Row::new()
                     .spacing(12)
                     .width(Length::Fill)
                     .align_y(Alignment::Start)
                     .push(left_pane)
-                    .push(detail)
+                    .push(detail);
+                Column::new()
+                    .spacing(12)
+                    .width(Length::Fill)
+                    .push(tunnel_routes_overview(c, cf))
+                    .push(split)
                     .into()
             }
         }
     };
     Column::new().spacing(12).width(Length::Fill).push(toolbar).push(content).into()
+}
+
+fn tunnel_routes_overview<'a>(c: &'a Colors, cf: &'a CloudflareState) -> El<'a> {
+    let mut col = Column::new()
+        .spacing(8)
+        .width(Length::Fill)
+        .push(
+            Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(icons::icon("link", 15.0, c.accent))
+                .push(h3(c, "Routes overview"))
+                .push(small(c, "Ingress hostnames and services for every tunnel"))
+                .push(hfill())
+                .push(btn_sm(
+                    c,
+                    if cf.tunnel_routes.is_loading() { "Loading…" } else { "Refresh routes" },
+                    if cf.tunnel_routes.is_loading() {
+                        None
+                    } else {
+                        Some(cmsg(CloudflareMsg::TunnelRoutesRefresh))
+                    },
+                    ButtonKind::Secondary,
+                )),
+        );
+    match &cf.tunnel_routes {
+        Load::Idle | Load::Loading => col = col.push(loading(c, "Loading tunnel routes…")),
+        Load::Failed(e) => {
+            col = col.push(error_box(c, e, Some(cmsg(CloudflareMsg::TunnelRoutesRefresh))));
+        }
+        Load::Ready(groups) => {
+            let total: usize = groups.iter().map(|g| g.routes.len()).sum();
+            if groups.is_empty() || (total == 0 && groups.iter().all(|g| g.error.is_none())) {
+                col = col.push(small(
+                    c,
+                    "No ingress routes are configured for these tunnels. Add hostname → service rules in the tunnel configuration.",
+                ));
+            } else {
+                let mut list = Column::new().spacing(8).width(Length::Fill);
+                for group in groups {
+                    let mut block = Column::new().spacing(4).width(Length::Fill).push(
+                        Row::new()
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .push(icons::icon("link", 13.0, c.text_secondary))
+                            .push(text(group.tunnel_name.clone()).size(12.5).color(c.text).font(SEMI))
+                            .push(small(c, format!("{} route(s)", group.routes.len()))),
+                    );
+                    if let Some(err) = &group.error {
+                        block = block.push(small(c, format!("Could not load routes: {err}")));
+                    } else if group.routes.is_empty() {
+                        block = block.push(small(c, "No ingress routes configured for this tunnel."));
+                    } else {
+                        for route in &group.routes {
+                            let host = if route.catch_all {
+                                "(catch-all)".to_string()
+                            } else if route.hostname.is_empty() {
+                                "(any hostname)".to_string()
+                            } else {
+                                route.hostname.clone()
+                            };
+                            let mut line = Row::new()
+                                .spacing(8)
+                                .align_y(Alignment::Center)
+                                .push(text(host).size(12.0).color(c.text).font(common::MONO));
+                            if !route.path.trim().is_empty() {
+                                line = line.push(text(route.path.clone()).size(11.5).color(c.text_muted).font(common::MONO));
+                            }
+                            line = line
+                                .push(text("→".to_string()).size(12.0).color(c.text_muted))
+                                .push(
+                                    text(if route.service.is_empty() { "—".to_string() } else { route.service.clone() })
+                                        .size(12.0)
+                                        .color(c.accent)
+                                        .font(common::MONO),
+                                )
+                                .push(hfill());
+                            if route.catch_all {
+                                line = line.push(badge(c, "catch-all", BadgeKind::Neutral));
+                            }
+                            block = block.push(line);
+                        }
+                    }
+                    list = list.push(row_box(c, block));
+                }
+                col = col.push(list);
+            }
+        }
+    }
+    card_pad(c, col)
 }
 
 fn tunnel_detail<'a>(c: &'a Colors, cf: &'a CloudflareState, t: &'a crate::cloudflare::CloudflareTunnel) -> El<'a> {

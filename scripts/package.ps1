@@ -42,13 +42,9 @@ if ($NoInstaller) {
     exit 0
 }
 
-$icon = Join-Path $root 'assets\icon.ico'
+$icon = Join-Path $root 'brandkit\app-icons\patchwork.ico'
 if (-not (Test-Path $icon)) {
-    Write-Host "assets\icon.ico is missing; generating icon assets with scripts\make-icon.ps1 ..."
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'make-icon.ps1')
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $icon)) {
-        throw "Icon generation failed; cannot compile the installer without assets\icon.ico."
-    }
+    throw "Brand-kit icon is missing: brandkit\app-icons\patchwork.ico"
 }
 
 # Locate Inno Setup's command line compiler.

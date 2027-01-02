@@ -352,6 +352,29 @@ impl CloudflareClient {
         self.request_empty(Method::DELETE, &path, None).await
     }
 
+    /// Applies DNS deletes, updates and creates in one Cloudflare batch request.
+    pub async fn batch_dns_records(
+        &self,
+        zone_id: &str,
+        deletes: &[String],
+        patches: &[(String, DnsRecordPatch)],
+        puts: &[DnsRecordInput],
+    ) -> Result<(), CloudflareError> {
+        if zone_id.trim().is_empty() {
+            return Err(CloudflareError::validation("Zone ID is required."));
+        }
+        for (_, patch) in patches {
+            patch.validate().map_err(CloudflareError::validation)?;
+        }
+        for input in puts {
+            input.validate().map_err(CloudflareError::validation)?;
+        }
+        let payload = dns_batch_payload(deletes, patches, puts).map_err(CloudflareError::validation)?;
+        let path = format!("/zones/{}/dns_records/batch", seg(zone_id));
+        let _ = self.request_value(Method::POST, &path, &[], Some(&payload)).await?;
+        Ok(())
+    }
+
     // ---------- Workers ----------
 
     pub async fn workers(&self, account_id: &str) -> Result<Vec<WorkerScript>, CloudflareError> {
@@ -501,6 +524,28 @@ impl CloudflareClient {
             .request_typed::<PagesDeployment>(Method::POST, &path, &[], None)
             .await?;
         Ok(deployment)
+    }
+
+    /// Rolls the project's production deployment back to an earlier deployment.
+    pub async fn rollback_pages_deployment(
+        &self,
+        account_id: &str,
+        project: &str,
+        deployment_id: &str,
+    ) -> Result<(), CloudflareError> {
+        if account_id.trim().is_empty() || project.trim().is_empty() || deployment_id.trim().is_empty() {
+            return Err(CloudflareError::validation(
+                "Account ID, project name, and deployment ID are required.",
+            ));
+        }
+        let path = format!(
+            "/accounts/{}/pages/projects/{}/deployments/{}/rollback",
+            seg(account_id),
+            seg(project),
+            seg(deployment_id)
+        );
+        let _ = self.request_value(Method::POST, &path, &[], None).await?;
+        Ok(())
     }
 
     // ---------- Tunnels ----------
@@ -756,6 +801,39 @@ fn dns_record_payload(input: &DnsRecordInput) -> Value {
         payload["comment"] = json!(comment);
     }
     payload
+}
+
+fn dns_batch_payload(
+    deletes: &[String],
+    patches: &[(String, DnsRecordPatch)],
+    puts: &[DnsRecordInput],
+) -> Result<Value, String> {
+    let delete_values: Vec<Value> = deletes
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .map(|id| json!({ "id": id }))
+        .collect();
+    let mut patch_values = Vec::new();
+    for (id, patch) in patches {
+        if id.trim().is_empty() {
+            return Err("DNS record ID is required for a batch update.".into());
+        }
+        let mut value = dns_patch_payload(patch);
+        if let Some(map) = value.as_object_mut() {
+            map.insert("id".into(), json!(id.trim()));
+        }
+        patch_values.push(value);
+    }
+    let put_values: Vec<Value> = puts.iter().map(dns_record_payload).collect();
+    if delete_values.is_empty() && patch_values.is_empty() && put_values.is_empty() {
+        return Err("No DNS record changes were provided.".into());
+    }
+    Ok(json!({
+        "deletes": delete_values,
+        "patches": patch_values,
+        "puts": put_values,
+    }))
 }
 
 fn dns_patch_payload(patch: &DnsRecordPatch) -> Value {
@@ -1234,6 +1312,28 @@ mod tests {
 
         let missing_config = parse_tunnel_config_value(json!({ "account_id": "acc", "source": "local" }));
         assert_eq!(missing_config["source"], "local");
+    }
+
+    #[test]
+    fn dns_batch_payload_builds_deletes_patches_and_puts() {
+        let deletes = vec!["rec-del".to_string(), "rec-del-2".to_string()];
+        let patches = vec![(
+            "rec-patch".to_string(),
+            DnsRecordPatch { proxied: Some(true), ttl: Some(1), ..DnsRecordPatch::default() },
+        )];
+        let puts = vec![DnsRecordInput::new("www", "CNAME", "example.com").with_ttl(300)];
+        let payload = dns_batch_payload(&deletes, &patches, &puts).expect("batch payload");
+        assert_eq!(payload["deletes"][0]["id"], "rec-del");
+        assert_eq!(payload["deletes"][1]["id"], "rec-del-2");
+        assert_eq!(payload["patches"][0]["id"], "rec-patch");
+        assert_eq!(payload["patches"][0]["proxied"], true);
+        assert_eq!(payload["patches"][0]["ttl"], 1);
+        assert_eq!(payload["puts"][0]["name"], "www");
+        assert_eq!(payload["puts"][0]["type"], "CNAME");
+        assert_eq!(payload["puts"][0]["ttl"], 300);
+        assert!(dns_batch_payload(&[], &[], &[]).unwrap_err().contains("No DNS record changes"));
+        let bad_patch = vec![(" ".to_string(), DnsRecordPatch { ttl: Some(300), ..DnsRecordPatch::default() })];
+        assert!(dns_batch_payload(&[], &bad_patch, &[]).unwrap_err().contains("record ID"));
     }
 
     #[test]

@@ -436,7 +436,7 @@ fn editor_section<'a>(app: &'a App) -> El<'a> {
             row_ctl(
                 c,
                 "Line numbers",
-                Some("Show line numbers in the gutter."),
+                Some("Show line numbers in the code preview gutter."),
                 toggle(c, s.editor_show_line_numbers, |b| smsg(SettingsMsg::SetEditorLineNumbers(b))),
             ),
         ],
@@ -515,17 +515,24 @@ fn git_section<'a>(app: &'a App) -> El<'a> {
         )
     };
 
-    let name_display = if s.git_identity_name.trim().is_empty() { "Not set".to_string() } else { s.git_identity_name.clone() };
-    let email_display = if s.git_identity_email.trim().is_empty() { "Not set".to_string() } else { s.git_identity_email.clone() };
     let identity = iced::widget::Column::new()
         .spacing(10)
         .width(Length::Fill)
         .push(
             iced::widget::Row::new()
-                .spacing(32)
-                .push(kv(c, "Name", name_display))
-                .push(kv(c, "Email", email_display)),
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .push(container(common::input(c, "Name used for commits", &s.git_identity_name, |v| {
+                    smsg(SettingsMsg::SetGitIdentityName(v))
+                })).width(Length::Fixed(260.0)))
+                .push(container(common::input(c, "Email used for commits", &s.git_identity_email, |v| {
+                    smsg(SettingsMsg::SetGitIdentityEmail(v))
+                })).width(Length::Fixed(300.0))),
         )
+        .push(small(
+            c,
+            "When both fields are set, Patchwork uses them as the author and committer for commits created in the app. Repository and global Git configuration stay untouched. Clear both fields to use your Git configuration again.",
+        ))
         .push(
             iced::widget::Row::new()
                 .spacing(10)
@@ -538,7 +545,7 @@ fn git_section<'a>(app: &'a App) -> El<'a> {
                 ))
                 .push(small(
                     c,
-                    "Git reads the author identity from your Git configuration. Set or change it per repository or globally in Local Changes → Identity.",
+                    "Repository and global Git identity are edited in Local Changes → Identity.",
                 )),
         );
 
@@ -593,7 +600,7 @@ fn git_section<'a>(app: &'a App) -> El<'a> {
         panel(
             c,
             "Git identity",
-            Some("Identity last read from your Git configuration."),
+            Some("Saved author identity used for commits created in Patchwork."),
             vec![identity.into()],
         ),
     ])
@@ -1139,7 +1146,7 @@ fn about_section<'a>(app: &'a App) -> El<'a> {
     let head = iced::widget::Row::new()
         .spacing(14)
         .align_y(Alignment::Center)
-        .push(common::brand_logo(46.0))
+        .push(common::brand_logo_for(c.is_dark, 46.0))
         .push(
             iced::widget::Column::new()
                 .spacing(4)

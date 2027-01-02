@@ -303,7 +303,7 @@ pub fn apply_window_icon() -> bool {
         if APPLIED.load(Ordering::Relaxed) {
             return true;
         }
-        const ICON_BYTES: &[u8] = include_bytes!("../assets/icon.ico");
+        const ICON_BYTES: &[u8] = include_bytes!("../brandkit/app-icons/patchwork.ico");
         unsafe {
             let mut search = WindowSearch {
                 pid: GetCurrentProcessId(),

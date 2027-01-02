@@ -207,8 +207,7 @@ impl App {
                     url,
                     dest_dir: self.settings.clone_dir.clone(),
                     folder_name: name,
-                    busy: false,
-                    error: None,
+                    ..Default::default()
                 }));
                 Task::none()
             }
@@ -619,6 +618,231 @@ impl App {
             RemoteMsg::ProjectsLoaded(r) => {
                 self.remote.projects = Load::from_result(r);
                 Task::none()
+            }
+            RemoteMsg::ProjectAddStart(project_id) => {
+                if !self.signed_in() {
+                    self.toast(BadgeKind::Warning, "Sign in to edit Projects v2 boards.");
+                    return Task::none();
+                }
+                let Some(gh) = self.api_client() else {
+                    return Task::none();
+                };
+                let (owner, repo) = (self.remote.owner.clone(), self.remote.name.clone());
+                self.remote.project_edit = None;
+                self.remote.project_error = None;
+                self.remote.project_add = Some(ProjectAddState {
+                    project_id: project_id.clone(),
+                    candidates: Load::Loading,
+                    selected: None,
+                    busy: false,
+                    error: None,
+                });
+                let project_id_msg = project_id.clone();
+                Task::perform(
+                    async move { gh.project_candidates(&owner, &repo).await.map_err(|e| e.user_message()) },
+                    move |result| Message::Remote(RemoteMsg::ProjectCandidatesLoaded { project_id: project_id_msg.clone(), result }),
+                )
+            }
+            RemoteMsg::ProjectAddCancel => {
+                self.remote.project_add = None;
+                Task::none()
+            }
+            RemoteMsg::ProjectAddSelect(node_id) => {
+                if let Some(add) = self.remote.project_add.as_mut() {
+                    add.selected = Some(node_id);
+                    add.error = None;
+                }
+                Task::none()
+            }
+            RemoteMsg::ProjectAddSubmit => {
+                let Some(add) = self.remote.project_add.as_ref() else {
+                    return Task::none();
+                };
+                if add.busy {
+                    return Task::none();
+                }
+                let Some(content_id) = add.selected.clone() else {
+                    if let Some(add) = self.remote.project_add.as_mut() {
+                        add.error = Some("Choose an issue or pull request to add.".into());
+                    }
+                    return Task::none();
+                };
+                let Some(gh) = self.api_client() else {
+                    self.toast(BadgeKind::Warning, "Sign in to edit Projects v2 boards.");
+                    return Task::none();
+                };
+                let project_id = add.project_id.clone();
+                if let Some(add) = self.remote.project_add.as_mut() {
+                    add.busy = true;
+                    add.error = None;
+                }
+                Task::perform(
+                    async move {
+                        gh.project_add_item(&project_id, &content_id)
+                            .await
+                            .map(|_| "Added the item to the project.".to_string())
+                            .map_err(|e| e.user_message())
+                    },
+                    |r| Message::Remote(RemoteMsg::ProjectAddDone(r)),
+                )
+            }
+            RemoteMsg::ProjectCandidatesLoaded { project_id, result } => {
+                if let Some(add) = self.remote.project_add.as_mut().filter(|a| a.project_id == project_id) {
+                    match result {
+                        Ok(list) => {
+                            if let Some(selected) = &add.selected {
+                                if !list.iter().any(|c| &c.node_id == selected) {
+                                    add.selected = None;
+                                }
+                            }
+                            add.candidates = Load::Ready(list);
+                        }
+                        Err(e) => add.candidates = Load::Failed(e),
+                    }
+                }
+                Task::none()
+            }
+            RemoteMsg::ProjectEditField(edit) => {
+                if !self.signed_in() {
+                    self.toast(BadgeKind::Warning, "Sign in to edit Projects v2 fields.");
+                    return Task::none();
+                }
+                self.remote.project_add = None;
+                self.remote.project_error = None;
+                self.remote.project_edit = Some(edit);
+                Task::none()
+            }
+            RemoteMsg::ProjectEditValue(value) => {
+                if let Some(edit) = self.remote.project_edit.as_mut() {
+                    edit.value = value;
+                    edit.error = None;
+                }
+                Task::none()
+            }
+            RemoteMsg::ProjectEditCancel => {
+                self.remote.project_edit = None;
+                Task::none()
+            }
+            RemoteMsg::ProjectEditSubmit => {
+                let Some(edit) = self.remote.project_edit.clone() else {
+                    return Task::none();
+                };
+                if edit.busy {
+                    return Task::none();
+                }
+                let Some(gh) = self.api_client() else {
+                    self.toast(BadgeKind::Warning, "Sign in to edit Projects v2 fields.");
+                    return Task::none();
+                };
+                let value = match crate::github::GitHub::project_field_value_input(&edit.data_type, &edit.value, &edit.options) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if let Some(form) = self.remote.project_edit.as_mut() {
+                            form.error = Some(e);
+                        }
+                        return Task::none();
+                    }
+                };
+                if let Some(form) = self.remote.project_edit.as_mut() {
+                    form.busy = true;
+                    form.error = None;
+                }
+                let (project_id, item_id, field_id) = (edit.project_id.clone(), edit.item_id.clone(), edit.field_id.clone());
+                Task::perform(
+                    async move {
+                        gh.project_update_item_field(&project_id, &item_id, &field_id, value)
+                            .await
+                            .map(|_| "Project field updated.".to_string())
+                            .map_err(|e| e.user_message())
+                    },
+                    |r| Message::Remote(RemoteMsg::ProjectEditDone(r)),
+                )
+            }
+            RemoteMsg::ProjectMoveStatus { project_id, item_id, option_id } => {
+                if self.remote.project_busy {
+                    return Task::none();
+                }
+                let Some(gh) = self.api_client() else {
+                    self.toast(BadgeKind::Warning, "Sign in to move Projects v2 items.");
+                    return Task::none();
+                };
+                // Find the single-select Status field for this project.
+                let Some(field) = self
+                    .remote
+                    .projects
+                    .ready()
+                    .and_then(|projects| projects.iter().find(|p| p.id == project_id))
+                    .and_then(|project| {
+                        project
+                            .fields
+                            .iter()
+                            .find(|f| f.data_type == "SINGLE_SELECT" && f.name.eq_ignore_ascii_case("Status"))
+                            .or_else(|| project.fields.iter().find(|f| f.data_type == "SINGLE_SELECT"))
+                    })
+                    .map(|f| f.id.clone()) else {
+                        self.remote.project_error = Some("This project has no single-select Status field to move items in.".into());
+                        return Task::none();
+                    };
+                self.remote.project_busy = true;
+                self.remote.project_error = None;
+                Task::perform(
+                    async move {
+                        gh.project_update_item_field(&project_id, &item_id, &field, json!({ "singleSelectOptionId": option_id }))
+                            .await
+                            .map(|_| "Moved the item to the new column.".to_string())
+                            .map_err(|e| e.user_message())
+                    },
+                    |r| Message::Remote(RemoteMsg::ProjectMoveDone(r)),
+                )
+            }
+            RemoteMsg::ProjectAddDone(result) => {
+                if let Some(add) = self.remote.project_add.as_mut() {
+                    add.busy = false;
+                }
+                match result {
+                    Ok(msg) => {
+                        self.remote.project_add = None;
+                        self.toast_success(msg);
+                        self.remote_reload_projects()
+                    }
+                    Err(e) => {
+                        if let Some(add) = self.remote.project_add.as_mut() {
+                            add.error = Some(e);
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            RemoteMsg::ProjectEditDone(result) => {
+                if let Some(edit) = self.remote.project_edit.as_mut() {
+                    edit.busy = false;
+                }
+                match result {
+                    Ok(msg) => {
+                        self.remote.project_edit = None;
+                        self.toast_success(msg);
+                        self.remote_reload_projects()
+                    }
+                    Err(e) => {
+                        if let Some(edit) = self.remote.project_edit.as_mut() {
+                            edit.error = Some(e);
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            RemoteMsg::ProjectMoveDone(result) => {
+                self.remote.project_busy = false;
+                match result {
+                    Ok(msg) => {
+                        self.toast_success(msg);
+                        self.remote_reload_projects()
+                    }
+                    Err(e) => {
+                        self.remote.project_error = Some(e);
+                        Task::none()
+                    }
+                }
             }
             RemoteMsg::CollaboratorsLoaded(r) => {
                 self.remote.collaborators = Load::from_result(r);
@@ -1414,6 +1638,18 @@ impl App {
         )
     }
 
+    fn remote_reload_projects(&mut self) -> Task<Message> {
+        let Some(gh) = self.api_client() else {
+            return Task::none();
+        };
+        let (owner, repo) = (self.remote.owner.clone(), self.remote.name.clone());
+        self.remote.projects = Load::Loading;
+        Task::perform(
+            async move { gh.repo_projects(&owner, &repo).await.map_err(|e| e.user_message()) },
+            |r| Message::Remote(RemoteMsg::ProjectsLoaded(r)),
+        )
+    }
+
     /// Loads the data for whichever remote tab is currently selected.
     fn ensure_release_choices(&mut self) -> Task<Message> {
         let Some(gh) = self.api_client() else {
@@ -2019,6 +2255,13 @@ impl App {
                 }
                 Task::none()
             }
+            PullMsg::ReviewAction(action) => {
+                if let Some(pv) = self.pull_view.as_mut() {
+                    pv.review_content.perform(action);
+                    pv.review_body = pv.review_content.text();
+                }
+                Task::none()
+            }
             PullMsg::SetReviewEvent(ev) => {
                 if let Some(pv) = self.pull_view.as_mut() {
                     pv.review_event = ev;
@@ -2038,13 +2281,26 @@ impl App {
                 let event = pv.review_event.clone();
                 let body = pv.review_body.trim().to_string();
                 let mut comments: Vec<serde_json::Value> = Vec::new();
+                for pending in &pv.pending_review {
+                    if !pending.body.trim().is_empty() {
+                        comments.push(pending.to_json());
+                    }
+                }
                 if let Some(inline) = &pv.inline {
                     if !inline.body.trim().is_empty() {
-                        comments.push(json!({ "path": inline.path, "line": inline.line, "side": inline.side, "body": inline.body.trim() }));
+                        let pending = crate::review::PendingReviewComment {
+                            path: inline.path.clone(),
+                            line: inline.line,
+                            start_line: crate::review::parse_start_line(&inline.start_line_input, inline.line),
+                            side: inline.side.clone(),
+                            body: inline.body.clone(),
+                            suggestion: inline.suggestion,
+                        };
+                        comments.push(pending.to_json());
                     }
                 }
                 if event == "COMMENT" && body.is_empty() && comments.is_empty() {
-                    self.toast(BadgeKind::Warning, "Write a review comment before submitting.");
+                    self.toast(BadgeKind::Warning, "Write a review comment or add an inline comment before submitting.");
                     return Task::none();
                 }
                 let (owner, repo, number, key) = (pv.owner.clone(), pv.repo.clone(), pv.number, pv.key());
@@ -2066,12 +2322,44 @@ impl App {
                             })
                             .map_err(|e| e.user_message())
                     },
-                    move |r| Message::Pull(PullMsg::ActionDone { key: key.clone(), message: r }),
+                    move |r| Message::Pull(PullMsg::ReviewSubmitted { key: key.clone(), message: r }),
                 )
+            }
+            PullMsg::ReviewSubmitted { key, message } => {
+                let matches = self.pull_view.as_ref().map(|pv| pv.key() == key).unwrap_or(false);
+                if let Some(pv) = self.pull_view.as_mut() {
+                    if pv.key() == key {
+                        pv.busy = false;
+                        match &message {
+                            Ok(_) => {
+                                pv.pending_review.clear();
+                                pv.inline = None;
+                                pv.review_body.clear();
+                                pv.review_content = iced::widget::text_editor::Content::new();
+                            }
+                            Err(e) => pv.error = Some(e.clone()),
+                        }
+                    }
+                }
+                match message {
+                    Ok(msg) => self.toast_success(msg),
+                    Err(e) => self.toast_error(e),
+                }
+                if matches {
+                    self.update_pull(PullMsg::Refresh)
+                } else {
+                    Task::none()
+                }
             }
             PullMsg::OpenInline { path, line, side } => {
                 if let Some(pv) = self.pull_view.as_mut() {
-                    pv.inline = Some(InlineCommentForm { path, line, side, body: String::new(), busy: false, error: None });
+                    pv.inline = Some(InlineCommentForm::new(path, line, side, String::new(), String::new(), false));
+                }
+                Task::none()
+            }
+            PullMsg::OpenInlineSuggestion { path, line, side, line_text } => {
+                if let Some(pv) = self.pull_view.as_mut() {
+                    pv.inline = Some(InlineCommentForm::new(path, line, side, line_text.clone(), line_text, true));
                 }
                 Task::none()
             }
@@ -2081,6 +2369,74 @@ impl App {
                         inline.body = v;
                     }
                 }
+                Task::none()
+            }
+            PullMsg::InlineAction(action) => {
+                if let Some(pv) = self.pull_view.as_mut() {
+                    if let Some(inline) = pv.inline.as_mut() {
+                        inline.content.perform(action);
+                        inline.body = inline.content.text();
+                    }
+                }
+                Task::none()
+            }
+            PullMsg::InlineStartLine(v) => {
+                if let Some(pv) = self.pull_view.as_mut() {
+                    if let Some(inline) = pv.inline.as_mut() {
+                        inline.start_line_input = v;
+                    }
+                }
+                Task::none()
+            }
+            PullMsg::ToggleInlineSuggestion => {
+                if let Some(pv) = self.pull_view.as_mut() {
+                    if let Some(inline) = pv.inline.as_mut() {
+                        inline.suggestion = !inline.suggestion;
+                        if inline.suggestion && inline.body.trim().is_empty() && !inline.line_text.is_empty() {
+                            inline.body = inline.line_text.clone();
+                            inline.content = iced::widget::text_editor::Content::with_text(&inline.body);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            PullMsg::QueueInline => {
+                let mut queued = false;
+                if let Some(pv) = self.pull_view.as_mut() {
+                    if let Some(inline) = pv.inline.take() {
+                        if !inline.body.trim().is_empty() {
+                            pv.pending_review.push(crate::review::PendingReviewComment {
+                                path: inline.path,
+                                line: inline.line,
+                                start_line: crate::review::parse_start_line(&inline.start_line_input, inline.line),
+                                side: inline.side,
+                                body: inline.body.trim().to_string(),
+                                suggestion: inline.suggestion,
+                            });
+                            queued = true;
+                        } else {
+                            pv.inline = Some(inline);
+                        }
+                    }
+                }
+                if queued {
+                    self.toast(BadgeKind::Info, "Comment added to the pending review.");
+                }
+                Task::none()
+            }
+            PullMsg::RemovePendingComment(i) => {
+                if let Some(pv) = self.pull_view.as_mut() {
+                    if i < pv.pending_review.len() {
+                        pv.pending_review.remove(i);
+                    }
+                }
+                Task::none()
+            }
+            PullMsg::DiscardPendingReview => {
+                if let Some(pv) = self.pull_view.as_mut() {
+                    pv.pending_review.clear();
+                }
+                self.toast(BadgeKind::Info, "Pending review comments discarded.");
                 Task::none()
             }
             PullMsg::CancelInline => {
@@ -2093,10 +2449,19 @@ impl App {
                 let Some(pv) = self.pull_view.as_ref() else {
                     return Task::none();
                 };
-                let Some(inline) = pv.inline.clone() else {
+                let Some((path, line, side, body, start_line_input, suggestion)) = pv.inline.as_ref().map(|i| {
+                    (
+                        i.path.clone(),
+                        i.line,
+                        i.side.clone(),
+                        i.body.clone(),
+                        i.start_line_input.clone(),
+                        i.suggestion,
+                    )
+                }) else {
                     return Task::none();
                 };
-                if inline.body.trim().is_empty() {
+                if body.trim().is_empty() {
                     return Task::none();
                 }
                 let Some(gh) = self.api_client() else {
@@ -2110,10 +2475,20 @@ impl App {
                     self.toast_error("The pull request head commit is unknown; refresh and try again.");
                     return Task::none();
                 }
+                let start_line = crate::review::parse_start_line(&start_line_input, line);
+                let pending = crate::review::PendingReviewComment {
+                    path: path.clone(),
+                    line,
+                    start_line,
+                    side: side.clone(),
+                    body,
+                    suggestion,
+                };
+                let rendered = pending.rendered_body();
                 let (owner, repo, number, key) = (pv.owner.clone(), pv.repo.clone(), pv.number, pv.key());
                 Task::perform(
                     async move {
-                        gh.create_review_comment(&owner, &repo, number, inline.body.trim(), &commit_id, &inline.path, inline.line, &inline.side, None)
+                        gh.create_review_comment(&owner, &repo, number, &rendered, &commit_id, &path, line, &side, start_line)
                             .await
                             .map(|_| "Inline comment added.".to_string())
                             .map_err(|e| e.user_message())

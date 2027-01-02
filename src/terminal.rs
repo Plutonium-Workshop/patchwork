@@ -40,6 +40,14 @@ pub struct TerminalSession {
     pub rows: u16,
     pub cols: u16,
     pub scrollback: usize,
+    /// Plain-text scrollback history captured as screen rows scroll off the top.
+    pub history: Arc<Mutex<TerminalHistory>>,
+}
+
+#[derive(Default)]
+pub struct TerminalHistory {
+    pub lines: Vec<String>,
+    pub last_screen: Vec<String>,
 }
 
 impl TerminalSession {
@@ -100,6 +108,22 @@ impl TerminalSession {
         f(screen)
     }
 
+    /// Returns captured scrollback lines followed by the visible screen lines.
+    pub fn all_lines(&self) -> Vec<String> {
+        let current: Vec<String> = {
+            let parser = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+            let (_, cols) = parser.screen().size();
+            parser.screen().rows(0, cols).map(|r| r.trim_end().to_string()).collect()
+        };
+        let mut lines = self
+            .history
+            .lock()
+            .map(|h| h.lines.clone())
+            .unwrap_or_default();
+        lines.extend(current);
+        lines
+    }
+
     pub fn scroll(&mut self, delta_lines: i32) {
         let mut parser = self.parser.lock().unwrap_or_else(|e| e.into_inner());
         let cur = parser.screen().scrollback() as i32;
@@ -113,6 +137,8 @@ impl TerminalSession {
         parser.set_scrollback(0);
         self.scrollback = 0;
     }
+
+
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,10 +241,12 @@ pub fn spawn_session(id: u64, cwd: &Path, shell: &ShellSpec, title: String, rows
     let parser = Arc::new(Mutex::new(Parser::new(rows, cols, 2000)));
     let alive = Arc::new(AtomicBool::new(true));
     let pending_size = Arc::new(AtomicU32::new(0));
+    let history = Arc::new(Mutex::new(TerminalHistory::default()));
 
     let reader_parser = parser.clone();
     let reader_alive = alive.clone();
     let reader_writer = writer.clone();
+    let reader_history = history.clone();
     std::thread::Builder::new()
         .name(format!("patchwork-pty-{id}"))
         .spawn(move || {
@@ -228,15 +256,20 @@ pub fn spawn_session(id: u64, cwd: &Path, shell: &ShellSpec, title: String, rows
                     Ok(0) => break,
                     Ok(n) => {
                         let chunk = &buf[..n];
-                        let (cursor_row, cursor_col) = {
+                        let (cursor_row, cursor_col, snapshot) = {
                             let mut p = match reader_parser.lock() {
                                 Ok(p) => p,
                                 Err(e) => e.into_inner(),
                             };
                             p.process(chunk);
                             let (r, col) = p.screen().cursor_position();
-                            (r, col)
+                            let (_, screen_cols) = p.screen().size();
+                            let snapshot: Vec<String> = p.screen().rows(0, screen_cols).map(|r| r.trim_end().to_string()).collect();
+                            (r, col, snapshot)
                         };
+                        if let Ok(mut hist) = reader_history.lock() {
+                            record_terminal_snapshot(&mut hist, snapshot);
+                        }
                         // Answer terminal queries (cursor position, device attributes, colors).
                         // ConPTY clients such as cmd.exe and PowerShell wait for these replies
                         // before they render any output.
@@ -271,7 +304,39 @@ pub fn spawn_session(id: u64, cwd: &Path, shell: &ShellSpec, title: String, rows
         rows,
         cols,
         scrollback: 0,
+        history,
     })
+}
+
+/// Keeps a plain-text ring of lines that scroll off the top of the screen. Screens are compared
+/// after each output chunk: the prefix rows that vanished from the old screen are the lines that
+/// moved into scrollback. History is capped so memory stays bounded.
+fn record_terminal_snapshot(hist: &mut TerminalHistory, current: Vec<String>) {
+    const MAX_HISTORY_LINES: usize = 4000;
+    let previous = &hist.last_screen;
+    if !previous.is_empty() && previous != &current {
+        let common = previous.len().min(current.len());
+        let mut shift = None;
+        // Find the smallest scroll shift where the old suffix matches the new prefix.
+        for k in 1..common {
+            if previous[k..] == current[..common - k] {
+                shift = Some(k);
+                break;
+            }
+        }
+        if let Some(k) = shift {
+            for line in &previous[..k] {
+                if !line.trim().is_empty() {
+                    hist.lines.push(line.clone());
+                }
+            }
+            if hist.lines.len() > MAX_HISTORY_LINES {
+                let drop = hist.lines.len() - MAX_HISTORY_LINES;
+                hist.lines.drain(0..drop);
+            }
+        }
+    }
+    hist.last_screen = current;
 }
 
 /// Builds replies for terminal queries found in a chunk of ConPTY output.
@@ -387,6 +452,44 @@ impl TerminalManager {
     }
 }
 
+// ---------- Scrollback search & selection helpers ----------
+
+/// Case-insensitive search across terminal lines. Returns `(line number, trimmed line)` with
+/// 1-based line numbers, capped at `limit` matches.
+pub fn search_lines(lines: &[String], query: &str, limit: usize) -> Vec<(usize, String)> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.to_lowercase().contains(&needle))
+        .take(limit.max(1))
+        .map(|(i, line)| (i + 1, line.trim().to_string()))
+        .collect()
+}
+
+/// Builds clipboard text for an inclusive range of visible terminal rows.
+pub fn selection_text_from_rows(rows: &[String], start: u16, end: u16) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let lo = start.min(end) as usize;
+    let hi = start.max(end) as usize;
+    let hi = hi.min(rows.len().saturating_sub(1));
+    if lo >= rows.len() || lo > hi {
+        return String::new();
+    }
+    rows[lo..=hi]
+        .iter()
+        .map(|line| line.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_string()
+}
+
 // ---------- Keyboard encoding ----------
 
 /// Converts an iced key event into terminal input bytes.
@@ -433,6 +536,7 @@ pub fn encode_key(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifier
             Named::F11 => Some(b"\x1b[23~"),
             Named::F12 => Some(b"\x1b[24~"),
             Named::Space if ctrl => Some(b"\x00"),
+            Named::Space => Some(b" "),
             _ => None,
         };
         if let Some(s) = seq {
@@ -500,6 +604,43 @@ mod tests {
         assert_eq!(encode_key(&Key::Character("d".into()), Modifiers::CTRL, None), Some(vec![0x04]));
         assert_eq!(encode_key(&Key::Character("a".into()), Modifiers::empty(), Some("a")), Some(b"a".to_vec()));
         assert_eq!(encode_key(&Key::Named(Named::Tab), Modifiers::SHIFT, None), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(encode_key(&Key::Named(Named::Space), Modifiers::empty(), Some(" ")), Some(b" ".to_vec()));
+        assert_eq!(encode_key(&Key::Named(Named::Space), Modifiers::CTRL, Some(" ")), Some(vec![0x00]));
+    }
+
+    #[test]
+    fn terminal_history_records_scrolled_lines() {
+        let mut hist = TerminalHistory::default();
+        record_terminal_snapshot(&mut hist, vec!["a".into(), "b".into(), "c".into()]);
+        record_terminal_snapshot(&mut hist, vec!["b".into(), "c".into(), "d".into()]);
+        record_terminal_snapshot(&mut hist, vec!["c".into(), "d".into(), "e".into()]);
+        assert_eq!(hist.lines, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(hist.last_screen, vec!["c".to_string(), "d".to_string(), "e".to_string()]);
+        // Redraws that share no suffix/prefix do not duplicate the whole screen.
+        record_terminal_snapshot(&mut hist, vec!["x".into(), "y".into(), "z".into()]);
+        assert_eq!(hist.lines, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn terminal_search_and_selection_helpers() {
+        let lines = vec![
+            "PS C:\\repo>".to_string(),
+            "error: build failed".to_string(),
+            "  at main.rs".to_string(),
+            "another ERROR line".to_string(),
+        ];
+        let hits = search_lines(&lines, "error", 10);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].0, 2);
+        assert_eq!(hits[1].0, 4);
+        assert_eq!(hits[1].1, "another ERROR line");
+        assert!(search_lines(&lines, "  ", 10).is_empty());
+        assert_eq!(search_lines(&lines, "at main", 1).len(), 1);
+
+        let rows: Vec<String> = lines.iter().map(|l| format!("{l}      ")).collect();
+        assert_eq!(selection_text_from_rows(&rows, 1, 2), "error: build failed\n  at main.rs");
+        assert_eq!(selection_text_from_rows(&rows, 3, 1), "error: build failed\n  at main.rs\nanother ERROR line");
+        assert_eq!(selection_text_from_rows(&rows, 99, 100), "");
     }
 
     #[test]

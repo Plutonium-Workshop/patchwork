@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::github::types::WorkflowRun;
 use crate::message::Message;
-use crate::state::{ActionsMsg, Load, RunDetailState};
+use crate::state::{ActionsMsg, DispatchForm, Load, RunDetailState};
 use crate::theme::Colors;
 use crate::ui::common::*;
 use crate::ui::style::{self, BadgeKind, ButtonKind};
@@ -259,6 +259,11 @@ fn view_repo<'a>(app: &'a App, owner: &str, repo: &str, input_row: El<'a>) -> El
         ));
     col = col.push(card_pad(&c, filters));
 
+    // Manual workflow dispatch form.
+    if let Some(form) = &a.dispatch {
+        col = col.push(dispatch_card(&c, form));
+    }
+
     // Run detail panel (when a run is open).
     if let Some(d) = &a.run_detail {
         col = col.push(view_run_detail(&c, d));
@@ -297,6 +302,12 @@ fn view_repo<'a>(app: &'a App, owner: &str, repo: &str, input_row: El<'a>) -> El
                 if !updated.is_empty() {
                     row = row.push(small(&c, format!("updated {updated}")));
                 }
+                row = row.push(btn_sm(
+                    &c,
+                    "Run",
+                    active.then_some(Message::Actions(ActionsMsg::StartDispatch(w.id))),
+                    ButtonKind::Primary,
+                ));
                 row = row.push(btn_sm(&c, "View runs", Some(Message::Actions(ActionsMsg::SelectWorkflow(Some(w.id)))), ButtonKind::Secondary));
                 row = row.push(btn_sm(
                     &c,
@@ -499,16 +510,37 @@ fn view_run_detail<'a>(c: &Colors, d: &RunDetailState) -> El<'a> {
     col = col.push(section(c, "Jobs", None, jobs_body));
 
     // Logs.
+    let run_active = d.run.ready().map(|r| r.status.as_deref().map(|s| s != "completed").unwrap_or(false)).unwrap_or(false);
     let logs_trailing: Option<El<'a>> = d
         .jobs
         .ready()
         .and_then(|js| js.iter().find(|j| Some(j.id) == d.selected_job))
-        .map(|j| small(c, j.name.as_str()));
+        .map(|j| {
+            let mut trail = Row::new().spacing(8).align_y(Alignment::Center).push(small(c, j.name.as_str()));
+            if run_active {
+                trail = trail.push(badge(c, "Live · refreshes", BadgeKind::Info));
+            }
+            if let Some(t) = d.logs_updated {
+                trail = trail.push(small(c, format!("updated {}s ago", t.elapsed().as_secs())));
+            }
+            trail.into()
+        });
 
     let logs_body: El<'a> = match &d.logs {
         Load::Idle => small(c, "Select a job to load its logs."),
         Load::Loading => loading(c, "Loading logs…"),
-        Load::Failed(e) => error_box(c, e.as_str(), None),
+        Load::Failed(e) => {
+            if run_active {
+                Column::new()
+                    .spacing(6)
+                    .width(Length::Fill)
+                    .push(small(c, "GitHub may not publish a log archive until a job finishes. Patchwork retries automatically while this run is active."))
+                    .push(error_box(c, e.as_str(), None))
+                    .into()
+            } else {
+                error_box(c, e.as_str(), None)
+            }
+        }
         Load::Ready(log_text) => {
             const LIMIT: usize = 200_000;
             let count = log_text.chars().count();
@@ -537,6 +569,145 @@ fn view_run_detail<'a>(c: &Colors, d: &RunDetailState) -> El<'a> {
     };
     col = col.push(section(c, "Logs", logs_trailing, logs_body));
 
+    // Artifacts.
+    let artifacts_body: El<'a> = state(c, &d.artifacts, |artifacts| {
+        if artifacts.is_empty() {
+            return small(c, "No artifacts were uploaded by this run.");
+        }
+        let mut rows = Column::new().spacing(6).width(Length::Fill);
+        for artifact in artifacts {
+            let busy = d.artifact_busy == Some(artifact.id);
+            let mut rowc = Row::new()
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .push(icons::icon("file", 14.0, if artifact.expired { c.text_muted } else { c.accent }))
+                .push(
+                    Column::new()
+                        .spacing(2)
+                        .push(body(c, artifact.name.clone()))
+                        .push(small(c, {
+                            let mut meta = vec![crate::util::format_bytes(artifact.size_in_bytes)];
+                            let created = rel(&artifact.created_at);
+                            if !created.is_empty() {
+                                meta.push(format!("created {created}"));
+                            }
+                            let expires = rel(&artifact.expires_at);
+                            if !expires.is_empty() && artifact.expires_at.is_some() {
+                                meta.push(format!("expires {expires}"));
+                            }
+                            meta.join(" · ")
+                        }))
+                        .width(Length::Fill),
+                );
+            if artifact.expired {
+                rowc = rowc.push(badge(c, "expired", BadgeKind::Warning));
+            }
+            let msg = if artifact.expired || d.artifact_busy.is_some() {
+                None
+            } else {
+                Some(Message::Actions(ActionsMsg::DownloadArtifact { id: artifact.id, name: artifact.name.clone() }))
+            };
+            rowc = rowc.push(btn_sm(c, if busy { "Downloading…" } else { "Download" }, msg, ButtonKind::Secondary));
+            rows = rows.push(rowc);
+        }
+        rows.into()
+    });
+    col = col.push(section(c, "Artifacts", None, artifacts_body));
+
+    card_pad(c, col)
+}
+
+fn dispatch_card<'a>(c: &Colors, f: &'a DispatchForm) -> El<'a> {
+    let mut col = Column::new().spacing(10).width(Length::Fill);
+    let close_msg = if f.busy { None } else { Some(Message::Actions(ActionsMsg::CloseDispatch)) };
+    let head = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(icons::icon("play", 16.0, c.accent))
+        .push(h2(c, format!("Run workflow · {}", f.workflow_name)))
+        .push(hfill())
+        .push(btn_sm(c, "Cancel", close_msg, ButtonKind::Ghost));
+    col = col.push(head);
+
+    if f.loading {
+        col = col.push(loading(c, "Loading workflow_dispatch inputs…"));
+        return card_pad(c, col);
+    }
+
+    if let Some(err) = &f.error {
+        col = col.push(error_box(c, err.as_str(), None));
+    }
+
+    col = col.push(label_col(
+        c,
+        "Branch or tag",
+        container(input(c, "main", &f.ref_name, |v| Message::Actions(ActionsMsg::DispatchRef(v))))
+            .width(Length::Fixed(280.0))
+            .into(),
+    ));
+
+    if f.inputs.is_empty() {
+        if f.error.is_none() {
+            col = col.push(small(c, "This workflow has no inputs. Confirm the branch or tag and run it."));
+        }
+    } else {
+        let mut rows = Column::new().spacing(8).width(Length::Fill);
+        for (index, entry) in f.inputs.iter().enumerate() {
+            let def = &entry.def;
+            let mut title_row = Row::new().spacing(6).align_y(Alignment::Center).push(text(def.name.clone()).size(13).color(c.text).font(MONO));
+            if def.required {
+                title_row = title_row.push(badge(c, "required", BadgeKind::Accent));
+            }
+            let mut label_col_el = Column::new().spacing(2).width(Length::Fill).push(title_row);
+            if !def.description.is_empty() {
+                label_col_el = label_col_el.push(small(c, def.description.clone()));
+            }
+            let control: El<'a> = match def.kind.as_str() {
+                "boolean" => container(toggle(c, entry.value.eq_ignore_ascii_case("true"), move |b| {
+                    Message::Actions(ActionsMsg::DispatchInputBool { index, value: b })
+                }))
+                .into(),
+                "choice" => {
+                    let options: Vec<String> = def.options.clone();
+                    let selected = options.iter().find(|o| **o == entry.value).cloned();
+                    container(pick(c, options, selected, "Choose an option", move |v: String| {
+                        Message::Actions(ActionsMsg::DispatchInputValue { index, value: v })
+                    }))
+                    .width(Length::Fixed(260.0))
+                    .into()
+                }
+                _ => container(input(c, if def.kind == "environment" { "Environment name" } else { "Value" }, &entry.value, move |v| {
+                    Message::Actions(ActionsMsg::DispatchInputValue { index, value: v })
+                }))
+                .width(Length::Fixed(260.0))
+                .into(),
+            };
+            rows = rows.push(
+                Row::new()
+                    .spacing(12)
+                    .align_y(Alignment::Center)
+                    .push(label_col_el)
+                    .push(control),
+            );
+        }
+        col = col.push(rows);
+    }
+
+    let submit_msg = if f.busy || f.loading || (f.inputs.is_empty() && f.error.is_some()) {
+        None
+    } else {
+        Some(Message::Actions(ActionsMsg::SubmitDispatch))
+    };
+    let mut actions = Row::new().spacing(8).align_y(Alignment::Center).push(btn_sm(
+        c,
+        if f.busy { "Starting…" } else { "Run workflow" },
+        submit_msg,
+        ButtonKind::Primary,
+    ));
+    if f.error.is_none() {
+        actions = actions.push(small(c, "Inputs are sent to GitHub's workflow_dispatch API."));
+    }
+    col = col.push(actions);
     card_pad(c, col)
 }
 

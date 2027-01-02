@@ -72,7 +72,54 @@ pub fn view(app: &App) -> El<'_> {
         .push(hfill())
         .push(btn_sm(c, "Add repository", Some(wmsg(WorkspaceMsg::AddRepo)), ButtonKind::Secondary))
         .push(btn_sm(c, "Refresh statuses", Some(wmsg(WorkspaceMsg::RefreshStatuses)), ButtonKind::Ghost));
+    let batch_idle = !repos.is_empty() && !app.workspace.batch_busy;
+    let command_ready = batch_idle && !app.workspace.command.trim().is_empty();
+    let batch_row = Row::new()
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .push(btn_sm(
+            c,
+            if app.workspace.batch_busy { "Working…" } else { "Fetch all" },
+            if batch_idle { Some(wmsg(WorkspaceMsg::BatchFetchAll)) } else { None },
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(
+            c,
+            "Pull all",
+            if batch_idle { Some(wmsg(WorkspaceMsg::BatchPullAll)) } else { None },
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(
+            c,
+            "Run command",
+            if command_ready { Some(wmsg(WorkspaceMsg::BatchRunCommand)) } else { None },
+            ButtonKind::Primary,
+        ))
+        .push(btn_sm(
+            c,
+            "Open all in editor",
+            if batch_idle { Some(wmsg(WorkspaceMsg::BatchOpenEditor)) } else { None },
+            ButtonKind::Secondary,
+        ))
+        .push(btn_sm(
+            c,
+            "Open all in terminal",
+            if batch_idle { Some(wmsg(WorkspaceMsg::BatchOpenTerminal)) } else { None },
+            ButtonKind::Secondary,
+        ));
+
     let mut repo_list = Column::new().spacing(6).width(Length::Fill);
+    if app.workspace.batch_results.is_empty() {
+        if app.workspace.batch_busy {
+            repo_list = repo_list.push(loading(c, "Running the workspace batch action…"));
+        }
+    } else {
+        let mut results = Column::new().spacing(4).width(Length::Fill);
+        for r in &app.workspace.batch_results {
+            results = results.push(batch_result_row(c, r));
+        }
+        repo_list = repo_list.push(section(c, "Batch results", None, results.into()));
+    }
     if repos.is_empty() {
         repo_list = repo_list.push(empty(
             c,
@@ -85,7 +132,15 @@ pub fn view(app: &App) -> El<'_> {
             repo_list = repo_list.push(workspace_repo_row(c, r, app.workspace.statuses.get(&r.path)));
         }
     }
-    body = body.push(card_pad(c, Column::new().spacing(10).width(Length::Fill).push(head).push(repo_list)));
+    body = body.push(card_pad(
+        c,
+        Column::new()
+            .spacing(10)
+            .width(Length::Fill)
+            .push(head)
+            .push(batch_row)
+            .push(repo_list),
+    ));
 
     // Workspace-specific settings.
     let form = Column::new().spacing(8).width(Length::Fill)
@@ -107,6 +162,14 @@ pub fn view(app: &App) -> El<'_> {
             &app.workspace.editor_override,
             |v| Message::Workspace(WorkspaceMsg::EditorOverride(v)),
         ))
+        .push(text("Workspace batch command").size(11.5).color(c.text_secondary).font(SEMI))
+        .push(input(
+            c,
+            "Command to run in each repository (for example git status --short)",
+            &app.workspace.command,
+            |v| Message::Workspace(WorkspaceMsg::CommandChanged(v)),
+        ))
+        .push(small(c, "Saved per workspace. Run command executes it in every repository in the active workspace."))
         .push(
             Row::new()
                 .spacing(8)
@@ -130,6 +193,33 @@ pub fn view(app: &App) -> El<'_> {
         actions,
         body.into(),
     )
+}
+
+fn batch_result_row<'a>(c: &Colors, r: &crate::state::WorkspaceBatchResult) -> El<'a> {
+    let cc = *c;
+    let (ok, text_result) = match &r.result {
+        Ok(t) => (true, t.clone()),
+        Err(e) => (false, e.clone()),
+    };
+    let color = if ok { c.success } else { c.danger };
+    container(
+        Column::new()
+            .spacing(3)
+            .width(Length::Fill)
+            .push(
+                Row::new()
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .push(icons::icon(if ok { "check" } else { "alert" }, 13.0, color))
+                    .push(text(r.repo.clone()).size(12.5).color(c.text).font(SEMI))
+                    .push(hfill()),
+            )
+            .push(text(text_result).size(11.5).color(if ok { c.text_secondary } else { c.danger }).wrapping(iced::widget::text::Wrapping::Word)),
+    )
+    .padding([6, 8])
+    .width(Length::Fill)
+    .style(move |_t| style::elevated(&cc))
+    .into()
 }
 
 fn workspace_row<'a>(c: &Colors, w: &Workspace, active: bool) -> El<'a> {

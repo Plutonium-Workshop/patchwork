@@ -2,8 +2,8 @@
 
 use crate::app::App;
 use crate::cloudflare::{
-    load_token, new_token_ref, proxiable_type, store_token, CloudflareClient, CloudflareError, DnsRecordInput,
-    DnsRecordPatch,
+    export_bind, load_token, new_token_ref, parse_dns_import, parse_tunnel_routes, proxiable_type, store_token,
+    CloudflareClient, CloudflareError, DnsRecordInput, DnsRecordPatch, TunnelRouteGroup,
 };
 use crate::message::Message;
 use crate::state::*;
@@ -170,6 +170,9 @@ impl App {
                 }
                 self.cloudflare.selected_zone = Some(id.clone());
                 self.cloudflare.dns_form = default_dns_form();
+                self.cloudflare.dns_selected.clear();
+                self.cloudflare.dns_import = DnsImportForm::default();
+                self.cloudflare.dns_export = DnsExportForm::default();
                 self.cloudflare.action_error = None;
                 self.cf_load_dns(&id)
             }
@@ -177,15 +180,23 @@ impl App {
                 if let Ok(_) = &result {
                     self.cloudflare.last_refreshed = Some(now_ts());
                 }
-                self.cloudflare.dns_records = Load::from_result(result);
+                let records = Load::from_result(result);
+                let existing: Vec<String> = records
+                    .ready()
+                    .map(|list| list.iter().map(|r| r.id.clone()).collect())
+                    .unwrap_or_default();
+                self.cloudflare.dns_selected.retain(|id| existing.contains(id));
+                self.cloudflare.dns_records = records;
                 Task::none()
             }
             CloudflareMsg::DnsQuery(v) => {
                 self.cloudflare.dns_query = v;
+                self.cloudflare.dns_selected.clear();
                 Task::none()
             }
             CloudflareMsg::DnsTypeFilter(v) => {
                 self.cloudflare.dns_type = v;
+                self.cloudflare.dns_selected.clear();
                 Task::none()
             }
             CloudflareMsg::DnsNew => self.cf_dns_new(),
@@ -244,6 +255,106 @@ impl App {
             CloudflareMsg::DnsSubmit => self.cf_dns_submit(),
             CloudflareMsg::DnsSaved(result) => self.cf_dns_saved(result),
             CloudflareMsg::ToggleDnsProxy { record } => self.cf_toggle_dns_proxy(record),
+            CloudflareMsg::DnsToggleSelect(id) => {
+                if let Some(pos) = self.cloudflare.dns_selected.iter().position(|x| x == &id) {
+                    self.cloudflare.dns_selected.remove(pos);
+                } else {
+                    self.cloudflare.dns_selected.push(id);
+                }
+                Task::none()
+            }
+            CloudflareMsg::DnsSelectAll(select) => {
+                if select {
+                    let q = self.cloudflare.dns_query.trim().to_ascii_lowercase();
+                    let tf = self.cloudflare.dns_type.clone();
+                    self.cloudflare.dns_selected = self
+                        .cloudflare
+                        .dns_records
+                        .ready()
+                        .map(|list| {
+                            list.iter()
+                                .filter(|r| {
+                                    let type_ok = tf.is_empty() || tf.eq_ignore_ascii_case("all") || r.rtype.eq_ignore_ascii_case(&tf);
+                                    let search_ok = q.is_empty()
+                                        || r.name.to_ascii_lowercase().contains(&q)
+                                        || r.content.to_ascii_lowercase().contains(&q)
+                                        || r.rtype.to_ascii_lowercase().contains(&q)
+                                        || r.comment.as_deref().unwrap_or("").to_ascii_lowercase().contains(&q);
+                                    type_ok && search_ok
+                                })
+                                .map(|r| r.id.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                } else {
+                    self.cloudflare.dns_selected.clear();
+                }
+                Task::none()
+            }
+            CloudflareMsg::DnsBulkProxy(proxied) => self.cf_dns_bulk_proxy(proxied),
+            CloudflareMsg::DnsBulkDelete => self.cf_dns_bulk_delete(),
+            CloudflareMsg::DnsExportOpen => self.cf_dns_export_open(),
+            CloudflareMsg::DnsExportClose => {
+                if !self.cloudflare.dns_export.busy {
+                    self.cloudflare.dns_export = DnsExportForm::default();
+                }
+                Task::none()
+            }
+            CloudflareMsg::DnsExportSave => self.cf_dns_export_save(),
+            CloudflareMsg::DnsExportSaved(result) => {
+                self.cloudflare.dns_export.busy = false;
+                match result {
+                    Ok(path) => {
+                        self.cloudflare.dns_export.error = None;
+                        self.toast_success(format!("Saved DNS export to {path}."));
+                    }
+                    Err(e) if e == "Save cancelled." => {}
+                    Err(e) => {
+                        self.cloudflare.dns_export.error = Some(e.clone());
+                        self.toast_error(e);
+                    }
+                }
+                Task::none()
+            }
+            CloudflareMsg::DnsImportOpen => {
+                if !self.cloudflare.dns_export.busy && !self.cloudflare.dns_import.busy {
+                    self.cloudflare.dns_import = DnsImportForm { open: true, ..DnsImportForm::default() };
+                    self.cloudflare.dns_export = DnsExportForm::default();
+                    self.cloudflare.dns_form = default_dns_form();
+                }
+                Task::none()
+            }
+            CloudflareMsg::DnsImportClose => {
+                if !self.cloudflare.dns_import.busy {
+                    self.cloudflare.dns_import = DnsImportForm::default();
+                }
+                Task::none()
+            }
+            CloudflareMsg::DnsImportAction(action) => {
+                if self.cloudflare.dns_import.open && !self.cloudflare.dns_import.busy {
+                    self.cloudflare.dns_import.editor.perform(action);
+                    self.cloudflare.dns_import.text = self.cloudflare.dns_import.editor.text();
+                    self.cf_dns_import_preview();
+                }
+                Task::none()
+            }
+            CloudflareMsg::DnsImportPickFile => self.cf_dns_import_pick_file(),
+            CloudflareMsg::DnsImportFilePicked(result) => {
+                match result {
+                    Ok(Some((name, text))) => {
+                        self.cloudflare.dns_import.set_text(name, text);
+                        self.cf_dns_import_preview();
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.cloudflare.dns_import.error = Some(e.clone());
+                        self.toast_error(e);
+                    }
+                }
+                Task::none()
+            }
+            CloudflareMsg::DnsImportSubmit => self.cf_dns_import_submit(),
+            CloudflareMsg::DnsImportDone(result) => self.cf_dns_import_done(result),
             CloudflareMsg::WorkersLoaded(result) => self.cf_workers_loaded(result),
             CloudflareMsg::WorkersQuery(v) => {
                 self.cloudflare.worker_query = v;
@@ -278,6 +389,9 @@ impl App {
             CloudflareMsg::RetryPagesDeployment { project, deployment_id } => {
                 self.cf_retry_pages_deployment(&project, &deployment_id)
             }
+            CloudflareMsg::RollbackPagesDeployment { project, deployment_id } => {
+                self.cf_rollback_pages_deployment(&project, &deployment_id)
+            }
             CloudflareMsg::DeletePagesProject(name) => self.cf_delete_pages_project(&name),
             CloudflareMsg::TunnelsLoaded(result) => self.cf_tunnels_loaded(result),
             CloudflareMsg::TunnelsQuery(v) => {
@@ -295,6 +409,11 @@ impl App {
                 Task::none()
             }
             CloudflareMsg::DeleteTunnel { id, name } => self.cf_delete_tunnel(&id, &name),
+            CloudflareMsg::TunnelRoutesRefresh => self.cf_load_tunnel_routes(),
+            CloudflareMsg::TunnelRoutesLoaded(result) => {
+                self.cloudflare.tunnel_routes = Load::from_result(result);
+                Task::none()
+            }
             CloudflareMsg::AnalyticsLoaded { zone_id, result } => {
                 if self.cloudflare.analytics_zone.as_deref() != Some(zone_id.as_str()) {
                     return Task::none();
@@ -345,6 +464,9 @@ impl App {
         cf.dns_query.clear();
         cf.dns_type = "All".into();
         cf.dns_form = default_dns_form();
+        cf.dns_selected.clear();
+        cf.dns_import = DnsImportForm::default();
+        cf.dns_export = DnsExportForm::default();
         cf.workers = Load::Idle;
         cf.worker_query.clear();
         cf.selected_worker = None;
@@ -357,6 +479,7 @@ impl App {
         cf.tunnel_query.clear();
         cf.selected_tunnel = None;
         cf.tunnel_config = Load::Idle;
+        cf.tunnel_routes = Load::Idle;
         cf.analytics = Load::Idle;
         cf.analytics_zone = None;
         cf.loaded_resources = false;
@@ -1095,6 +1218,280 @@ impl App {
         )
     }
 
+    // ---------- DNS import / export and bulk edits ----------
+
+    fn cf_dns_zone_name(&self) -> String {
+        self.cloudflare
+            .selected_zone
+            .as_ref()
+            .and_then(|id| self.cloudflare.zones.ready().and_then(|zs| zs.iter().find(|z| &z.id == id)))
+            .map(|z| z.name.clone())
+            .unwrap_or_default()
+    }
+
+    fn cf_dns_reload_zone(&mut self) -> Task<Message> {
+        match self.cloudflare.selected_zone.clone() {
+            Some(zone_id) => self.cf_load_dns(&zone_id),
+            None => Task::none(),
+        }
+    }
+
+    fn cf_dns_import_preview(&mut self) {
+        let zone_name = self.cf_dns_zone_name();
+        let form = &mut self.cloudflare.dns_import;
+        if form.text.trim().is_empty() {
+            form.preview.clear();
+            form.warnings.clear();
+            form.error = None;
+            return;
+        }
+        match parse_dns_import(&form.text, &zone_name) {
+            Ok((records, warnings)) => {
+                form.preview = records;
+                form.warnings = warnings;
+                form.error = None;
+            }
+            Err(e) => {
+                form.preview.clear();
+                form.warnings.clear();
+                form.error = Some(e);
+            }
+        }
+    }
+
+    fn cf_dns_import_pick_file(&mut self) -> Task<Message> {
+        if self.cloudflare.dns_import.busy {
+            return Task::none();
+        }
+        self.cloudflare.dns_import.error = None;
+        Task::perform(
+            crate::update::run_blocking(|| {
+                let path = rfd::FileDialog::new()
+                    .set_title("Import DNS records")
+                    .add_filter("DNS files", &["txt", "zone", "bind", "csv", "json"])
+                    .add_filter("All files", &["*"])
+                    .pick_file();
+                let Some(path) = path else {
+                    return Ok(None);
+                };
+                let meta = std::fs::metadata(&path)
+                    .map_err(|e| format!("Could not read the selected file: {e}"))?;
+                if meta.len() > 2 * 1024 * 1024 {
+                    return Err("DNS import files must be 2 MB or smaller.".to_string());
+                }
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("Could not read the selected file: {e}"))?;
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "dns-import".to_string());
+                Ok(Some((name, String::from_utf8_lossy(&bytes).into_owned())))
+            }),
+            |result| Message::Cloudflare(CloudflareMsg::DnsImportFilePicked(result.and_then(|x| x))),
+        )
+    }
+
+    fn cf_dns_import_submit(&mut self) -> Task<Message> {
+        if self.cloudflare.dns_import.busy {
+            return Task::none();
+        }
+        let Some(client) = self.cloudflare.client.clone() else {
+            self.cloudflare.dns_import.error = Some("Connect a Cloudflare account first.".into());
+            return Task::none();
+        };
+        let Some(zone_id) = self.cloudflare.selected_zone.clone().filter(|s| !s.trim().is_empty()) else {
+            self.cloudflare.dns_import.error = Some("Select a domain before importing DNS records.".into());
+            return Task::none();
+        };
+        if self.cloudflare.dns_import.preview.is_empty() {
+            self.cloudflare.dns_import.error = Some("There are no valid records to import.".into());
+            return Task::none();
+        }
+        let puts = self.cloudflare.dns_import.preview.clone();
+        let total = puts.len();
+        self.cloudflare.dns_import.busy = true;
+        self.cloudflare.dns_import.error = None;
+        Task::perform(
+            async move {
+                let mut done = 0usize;
+                for chunk in puts.chunks(100) {
+                    if let Err(e) = client.batch_dns_records(&zone_id, &[], &[], chunk).await {
+                        return Err(format!(
+                            "Imported {done} of {total} record(s) before failing: {}",
+                            cf_err(e)
+                        ));
+                    }
+                    done += chunk.len();
+                }
+                Ok::<String, String>(format!("Imported {done} DNS record(s)."))
+            },
+            |result| Message::Cloudflare(CloudflareMsg::DnsImportDone(result)),
+        )
+    }
+
+    fn cf_dns_import_done(&mut self, result: Result<String, String>) -> Task<Message> {
+        self.cloudflare.dns_import.busy = false;
+        match result {
+            Ok(msg) => {
+                self.cloudflare.dns_import = DnsImportForm::default();
+                self.cloudflare.dns_selected.clear();
+                self.cloudflare.action_error = None;
+                self.toast_success(msg);
+            }
+            Err(e) => {
+                self.cloudflare.dns_import.error = Some(e.clone());
+                self.toast_error(e);
+            }
+        }
+        self.cf_dns_reload_zone()
+    }
+
+    fn cf_dns_export_open(&mut self) -> Task<Message> {
+        if self.cloudflare.dns_export.busy {
+            return Task::none();
+        }
+        let Some(records) = self.cloudflare.dns_records.ready().cloned() else {
+            self.toast(BadgeKind::Warning, "Wait for the DNS records to load before exporting.");
+            return Task::none();
+        };
+        if records.is_empty() {
+            self.toast(BadgeKind::Warning, "There are no DNS records to export for this domain.");
+            return Task::none();
+        }
+        let zone_name = self.cf_dns_zone_name();
+        let text = export_bind(&zone_name, &records);
+        let safe_zone: String = if zone_name.trim().is_empty() {
+            "dns-zone".to_string()
+        } else {
+            zone_name.trim().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '-' }).collect()
+        };
+        self.cloudflare.dns_export = DnsExportForm {
+            open: true,
+            text,
+            file_name: format!("{safe_zone}-dns-zone.txt"),
+            busy: false,
+            error: None,
+        };
+        self.cloudflare.dns_import = DnsImportForm::default();
+        self.cloudflare.dns_form = default_dns_form();
+        Task::none()
+    }
+
+    fn cf_dns_export_save(&mut self) -> Task<Message> {
+        if self.cloudflare.dns_export.busy {
+            return Task::none();
+        }
+        let text = self.cloudflare.dns_export.text.clone();
+        let file_name = self.cloudflare.dns_export.file_name.clone();
+        self.cloudflare.dns_export.busy = true;
+        self.cloudflare.dns_export.error = None;
+        Task::perform(
+            crate::update::run_blocking(move || {
+                let path = rfd::FileDialog::new()
+                    .set_title("Export DNS records")
+                    .set_file_name(&file_name)
+                    .add_filter("Zone file", &["txt", "zone"])
+                    .add_filter("All files", &["*"])
+                    .save_file()
+                    .ok_or_else(|| "Save cancelled.".to_string())?;
+                std::fs::write(&path, text).map_err(|e| format!("Could not save the DNS export: {e}"))?;
+                Ok::<String, String>(path.display().to_string())
+            }),
+            |result| Message::Cloudflare(CloudflareMsg::DnsExportSaved(result.and_then(|x| x))),
+        )
+    }
+
+    fn cf_dns_bulk_delete(&mut self) -> Task<Message> {
+        if self.cloudflare.busy || self.cloudflare.dns_form.busy || self.cloudflare.dns_import.busy {
+            return Task::none();
+        }
+        let ids = self.cloudflare.dns_selected.clone();
+        if ids.is_empty() {
+            self.toast(BadgeKind::Warning, "Select at least one DNS record first.");
+            return Task::none();
+        }
+        let Some(zone_id) = self.cloudflare.selected_zone.clone().filter(|s| !s.trim().is_empty()) else {
+            self.toast(BadgeKind::Warning, "Select a domain before deleting DNS records.");
+            return Task::none();
+        };
+        let zone_name = self.cf_dns_zone_name();
+        let label = if zone_name.is_empty() { "this domain".to_string() } else { zone_name };
+        let count = ids.len();
+        self.confirm(
+            &format!("Delete {count} DNS record{}?", if count == 1 { "" } else { "s" }),
+            &format!(
+                "The {count} selected DNS record{} are permanently removed from {label}. Traffic for these names may stop resolving. This cannot be undone.",
+                if count == 1 { "" } else { "s" }
+            ),
+            &format!("Delete {count} record{}", if count == 1 { "" } else { "s" }),
+            true,
+            PendingAction::DeleteDnsRecords { zone_id, record_ids: ids },
+        );
+        Task::none()
+    }
+
+    fn cf_dns_bulk_proxy(&mut self, proxied: bool) -> Task<Message> {
+        if self.cloudflare.busy || self.cloudflare.dns_form.busy || self.cloudflare.dns_import.busy {
+            return Task::none();
+        }
+        let Some(client) = self.cloudflare.client.clone() else {
+            self.toast_error("Connect a Cloudflare account first.");
+            return Task::none();
+        };
+        let Some(zone_id) = self.cloudflare.selected_zone.clone().filter(|s| !s.trim().is_empty()) else {
+            self.toast(BadgeKind::Warning, "Select a domain before editing DNS records.");
+            return Task::none();
+        };
+        let selected = self.cloudflare.dns_selected.clone();
+        if selected.is_empty() {
+            self.toast(BadgeKind::Warning, "Select at least one DNS record first.");
+            return Task::none();
+        }
+        let Some(records) = self.cloudflare.dns_records.ready().cloned() else {
+            return Task::none();
+        };
+        let mut patches: Vec<(String, DnsRecordPatch)> = Vec::new();
+        let mut skipped = 0usize;
+        for record in records.iter().filter(|r| selected.contains(&r.id)) {
+            if !record.proxiable {
+                skipped += 1;
+                continue;
+            }
+            let patch = if proxied {
+                DnsRecordPatch { proxied: Some(true), ttl: Some(1), ..DnsRecordPatch::default() }
+            } else {
+                DnsRecordPatch { proxied: Some(false), ..DnsRecordPatch::default() }
+            };
+            if let Err(e) = patch.validate() {
+                self.toast_error(e);
+                return Task::none();
+            }
+            patches.push((record.id.clone(), patch));
+        }
+        if patches.is_empty() {
+            self.toast(BadgeKind::Warning, "Proxy is only supported for A, AAAA and CNAME records.");
+            return Task::none();
+        }
+        let count = patches.len();
+        self.cloudflare.busy = true;
+        self.cloudflare.action_error = None;
+        Task::perform(
+            async move {
+                client.batch_dns_records(&zone_id, &[], &patches, &[]).await.map_err(cf_err)?;
+                let mut msg = format!(
+                    "Proxy {} for {count} DNS record{}.",
+                    if proxied { "enabled" } else { "disabled" },
+                    if count == 1 { "" } else { "s" }
+                );
+                if skipped > 0 {
+                    msg.push_str(&format!(" Skipped {skipped} non-proxiable record(s)."));
+                }
+                Ok::<String, String>(msg)
+            },
+            |result| Message::Cloudflare(CloudflareMsg::ActionDone(result)),
+        )
+    }
+
     // ---------- Workers ----------
 
     fn cf_load_workers(&mut self) -> Task<Message> {
@@ -1298,6 +1695,34 @@ impl App {
         )
     }
 
+    fn cf_rollback_pages_deployment(&mut self, project: &str, deployment_id: &str) -> Task<Message> {
+        if self.cloudflare.busy {
+            return Task::none();
+        }
+        let Some(account_id) = self.cloudflare.active_account.clone().filter(|s| !s.trim().is_empty()) else {
+            self.toast_error("Connect a Cloudflare account first.");
+            return Task::none();
+        };
+        if project.trim().is_empty() || deployment_id.trim().is_empty() {
+            return Task::none();
+        }
+        let short: String = deployment_id.chars().take(12).collect();
+        self.confirm(
+            "Roll back Pages deployment?",
+            &format!(
+                "Roll back the production site for \"{project}\" to deployment #{short}? The current production deployment is replaced; you can roll forward to another deployment later."
+            ),
+            "Roll back",
+            false,
+            PendingAction::RollbackCloudflarePagesDeployment {
+                account_id,
+                project: project.to_string(),
+                deployment_id: deployment_id.to_string(),
+            },
+        );
+        Task::none()
+    }
+
     fn cf_delete_pages_project(&mut self, name: &str) -> Task<Message> {
         let Some(account_id) = self.cloudflare.active_account.clone().filter(|s| !s.trim().is_empty()) else {
             return Task::none();
@@ -1347,15 +1772,18 @@ impl App {
                 let reload = valid && matches!(self.cloudflare.tunnel_config, Load::Idle);
                 let selected = self.cloudflare.selected_tunnel.clone();
                 self.cloudflare.tunnels = Load::Ready(tunnels);
-                match selected.filter(|_| reload) {
-                    Some(id) => self.cf_load_tunnel_config(&id),
-                    None => Task::none(),
+                let mut tasks = Vec::new();
+                if let Some(id) = selected.filter(|_| reload) {
+                    tasks.push(self.cf_load_tunnel_config(&id));
                 }
+                tasks.push(self.cf_load_tunnel_routes());
+                Task::batch(tasks)
             }
             Err(e) => {
                 self.cloudflare.tunnels = Load::Failed(e);
                 self.cloudflare.selected_tunnel = None;
                 self.cloudflare.tunnel_config = Load::Idle;
+                self.cloudflare.tunnel_routes = Load::Idle;
                 Task::none()
             }
         }
@@ -1392,6 +1820,48 @@ impl App {
         self.cloudflare.tunnel_config = Load::Loading;
         self.cloudflare.action_error = None;
         self.cf_load_tunnel_config(id)
+    }
+
+    fn cf_load_tunnel_routes(&mut self) -> Task<Message> {
+        let (Some(client), Some(account)) = (
+            self.cloudflare.client.clone(),
+            self.cloudflare.active_account.clone().filter(|s| !s.trim().is_empty()),
+        ) else {
+            return Task::none();
+        };
+        let Some(tunnels) = self.cloudflare.tunnels.ready().cloned() else {
+            self.cloudflare.tunnel_routes = Load::Idle;
+            return Task::none();
+        };
+        if tunnels.is_empty() {
+            self.cloudflare.tunnel_routes = Load::Ready(Vec::new());
+            return Task::none();
+        }
+        self.cloudflare.tunnel_routes = Load::Loading;
+        let targets: Vec<(String, String)> = tunnels.into_iter().map(|t| (t.id, t.name)).collect();
+        Task::perform(
+            async move {
+                let mut groups: Vec<TunnelRouteGroup> = Vec::with_capacity(targets.len());
+                for (tunnel_id, tunnel_name) in targets {
+                    match client.tunnel_config(&account, &tunnel_id).await {
+                        Ok(config) => groups.push(TunnelRouteGroup {
+                            tunnel_id,
+                            tunnel_name,
+                            routes: parse_tunnel_routes(&config),
+                            error: None,
+                        }),
+                        Err(e) => groups.push(TunnelRouteGroup {
+                            tunnel_id,
+                            tunnel_name,
+                            routes: Vec::new(),
+                            error: Some(cf_err(e)),
+                        }),
+                    }
+                }
+                Ok::<Vec<TunnelRouteGroup>, String>(groups)
+            },
+            |result| Message::Cloudflare(CloudflareMsg::TunnelRoutesLoaded(result)),
+        )
     }
 
     fn cf_delete_tunnel(&mut self, id: &str, name: &str) -> Task<Message> {

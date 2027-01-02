@@ -224,7 +224,7 @@ impl Default for Settings {
             restore_workspace: true,
             restore_route: true,
             oauth_client_id: String::new(),
-            update_repo: String::new(),
+            update_repo: DEFAULT_UPDATE_REPO.into(),
             cloudflared_path: String::new(),
             shortcuts,
             active_account: None,
@@ -235,9 +235,13 @@ impl Default for Settings {
     }
 }
 
+/// Default GitHub repository used for release and background update checks.
+pub const DEFAULT_UPDATE_REPO: &str = "Plutonium-Workshop/patchwork";
+
 /// Built-in, remappable shortcuts. Action ids are stable and stored in settings.
 pub const DEFAULT_SHORTCUTS: &[(&str, &str)] = &[
     ("open_palette", "Ctrl+K"),
+    ("quick_open", "Ctrl+P"),
     ("show_shortcuts", "Ctrl+/"),
     ("toggle_sidebar", "Ctrl+B"),
     ("open_settings", "Ctrl+,"),
@@ -262,13 +266,16 @@ pub const DEFAULT_SHORTCUTS: &[(&str, &str)] = &[
     ("local_push", "Ctrl+Shift+U"),
     ("new_branch", "Ctrl+Shift+B"),
     ("save_file", "Ctrl+S"),
+    ("save_all_files", "Ctrl+Shift+S"),
     ("find_in_file", "Ctrl+F"),
+    ("goto_line", "Ctrl+G"),
     ("command_line", "Ctrl+`"),
 ];
 
 pub fn shortcut_description(action: &str) -> &'static str {
     match action {
         "open_palette" => "Open command palette",
+        "quick_open" => "Quick open repositories, branches and settings",
         "show_shortcuts" => "Show keyboard shortcuts",
         "toggle_sidebar" => "Show or hide the sidebar",
         "open_settings" => "Open settings",
@@ -293,7 +300,9 @@ pub fn shortcut_description(action: &str) -> &'static str {
         "local_push" => "Push the current branch",
         "new_branch" => "Create a new branch",
         "save_file" => "Save the current editor file",
+        "save_all_files" => "Save all editor files",
         "find_in_file" => "Find in the current editor file",
+        "goto_line" => "Go to a line in the current editor file",
         "command_line" => "New terminal in the current repository",
         _ => "Shortcut",
     }

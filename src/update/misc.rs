@@ -60,6 +60,30 @@ impl App {
     // Modal input & submission
     // =====================================================================
 
+    /// Copies the live composer content back to the open issue / pull request form.
+    fn sync_composer_body(&mut self) {
+        let text = self.composer.text();
+        self.sync_composer_body_text(text);
+    }
+
+    fn sync_composer_body_text(&mut self, text: String) {
+        match self.modal.as_mut() {
+            Some(Modal::NewIssue(f)) => f.body = text,
+            Some(Modal::NewPull(f)) => f.body = text,
+            _ => {}
+        }
+    }
+
+    fn attach_composer_file(&mut self, path: std::path::PathBuf) {
+        match crate::composer::read_attachment(&path) {
+            Ok(attachment) => {
+                let text = self.composer.append_attachment(attachment);
+                self.sync_composer_body_text(text);
+            }
+            Err(e) => self.toast(BadgeKind::Warning, e),
+        }
+    }
+
     pub(crate) fn handle_clone_started(&mut self, result: Result<(), String>) -> Task<Message> {
         self.clone_ui.pending = false;
         match result {
@@ -274,13 +298,56 @@ impl App {
                 Task::none()
             }
             ModalMsg::IssueUseTemplate(i) => {
+                let mut applied = None;
                 if let Some(Modal::NewIssue(f)) = self.modal.as_mut() {
                     if let Some((name, _desc, body)) = f.templates.get(i).cloned() {
                         if f.title.trim().is_empty() {
                             f.title = name;
                         }
-                        f.body = body;
+                        f.body = body.clone();
+                        applied = Some(body);
                     }
+                }
+                if let Some(body) = applied {
+                    self.composer.set_text(&body);
+                }
+                Task::none()
+            }
+            ModalMsg::ComposerAction(action) => {
+                self.composer.content.perform(action);
+                self.sync_composer_body();
+                Task::none()
+            }
+            ModalMsg::ComposerPreview(on) => {
+                self.composer.preview = on;
+                Task::none()
+            }
+            ModalMsg::ComposerHeight(h) => {
+                self.composer.height = h.clamp(crate::composer::MIN_HEIGHT, crate::composer::MAX_HEIGHT);
+                Task::none()
+            }
+            ModalMsg::ComposerHover(hover) => {
+                self.composer.drop_hover = hover;
+                Task::none()
+            }
+            ModalMsg::ComposerAttach => Task::perform(
+                async move {
+                    crate::update::run_blocking(|| rfd::FileDialog::new().set_title("Attach file to composer").pick_file())
+                        .await
+                        .ok()
+                        .flatten()
+                },
+                |path| Message::Modal(ModalMsg::ComposerFilePicked(path)),
+            ),
+            ModalMsg::ComposerFilePicked(Some(path)) | ModalMsg::ComposerFileDropped(path) => {
+                self.composer.drop_hover = false;
+                self.attach_composer_file(path);
+                Task::none()
+            }
+            ModalMsg::ComposerFilePicked(None) => Task::none(),
+            ModalMsg::ComposerRemoveAttachment(i) => {
+                if let Some(text) = self.composer.remove_attachment(i) {
+                    self.sync_composer_body_text(text);
                 }
                 Task::none()
             }
@@ -367,13 +434,18 @@ impl App {
                 Task::none()
             }
             ModalMsg::PullTemplateLoaded(result) => {
+                let mut applied = None;
                 if let Some(Modal::NewPull(f)) = self.modal.as_mut() {
                     if let Ok(Some(body)) = result {
                         if f.body.trim().is_empty() {
-                            f.body = body;
+                            f.body = body.clone();
+                            applied = Some(body);
                         }
                     }
                     f.template_loaded = true;
+                }
+                if let Some(body) = applied {
+                    self.composer.set_text(&body);
                 }
                 Task::none()
             }
@@ -452,6 +524,24 @@ impl App {
                 }
                 Task::none()
             }
+            ModalMsg::CloneBranch(v) => {
+                if let Some(Modal::Clone(f)) = self.modal.as_mut() {
+                    f.branch = v;
+                }
+                Task::none()
+            }
+            ModalMsg::CloneDepth(v) => {
+                if let Some(Modal::Clone(f)) = self.modal.as_mut() {
+                    f.depth = v;
+                }
+                Task::none()
+            }
+            ModalMsg::CloneSubmodules(b) => {
+                if let Some(Modal::Clone(f)) = self.modal.as_mut() {
+                    f.submodules = b;
+                }
+                Task::none()
+            }
             ModalMsg::CloneSubmit => {
                 let Some(Modal::Clone(f)) = self.modal.clone() else {
                     return Task::none();
@@ -465,6 +555,13 @@ impl App {
                     return Task::none();
                 }
                 let url = normalize_clone_url(&url);
+                let options = match crate::clone::CloneOptions::from_input(&f.branch, &f.depth, f.submodules) {
+                    Ok(options) => options,
+                    Err(e) => {
+                        set_modal_error(&mut self.modal, e);
+                        return Task::none();
+                    }
+                };
                 let dest_dir = if f.dest_dir.trim().is_empty() { self.settings.clone_dir.clone() } else { f.dest_dir.trim().to_string() };
                 let folder = if f.folder_name.trim().is_empty() {
                     url.trim_end_matches('/').trim_end_matches(".git").rsplit('/').next().unwrap_or("repository").to_string()
@@ -495,7 +592,7 @@ impl App {
                     detail: "Preparing destination…".into(),
                     percent: Some(0),
                 };
-                Task::perform(async move { crate::clone::start(url, dest) }, |r| Message::CloneStarted(r))
+                Task::perform(async move { crate::clone::start(url, dest, options) }, |r| Message::CloneStarted(r))
             }
             ModalMsg::CloneCancelled => {
                 crate::clone::cancel();
@@ -1291,6 +1388,24 @@ impl App {
                             |r| Message::Modal(ModalMsg::PromptDone { result: r.and_then(|x| x), target_repo: None, target_local: None, refresh_local: true }),
                         )
                     }
+                    PromptAction::EditRemote { name } => {
+                        let Some(cur) = self.local.current.clone() else {
+                            set_modal_busy(&mut self.modal, false);
+                            set_modal_error(&mut self.modal, "Open a local repository first.".into());
+                            return Task::none();
+                        };
+                        let p = cur.path.clone();
+                        let remote_name = name.clone();
+                        Task::perform(
+                            crate::update::run_blocking(move || {
+                                crate::git::Git::new(&p)
+                                    .set_remote_url(&remote_name, &value)
+                                    .map(|_| format!("Remote {remote_name} updated."))
+                                    .map_err(|e| e.to_string())
+                            }),
+                            |r| Message::Modal(ModalMsg::PromptDone { result: r.and_then(|x| x), target_repo: None, target_local: None, refresh_local: true }),
+                        )
+                    }
                     PromptAction::NewTag => {
                         let Some(cur) = self.local.current.clone() else {
                             set_modal_busy(&mut self.modal, false);
@@ -1417,6 +1532,30 @@ impl App {
     pub(crate) fn execute_pending(&mut self, action: PendingAction) -> Task<Message> {
         match action {
             PendingAction::InstallUpdate => self.download_update_task(),
+            PendingAction::UndoLastCommit => {
+                let Some(cur) = self.local.current.clone() else {
+                    return Task::none();
+                };
+                crate::update::local::git_task(
+                    cur.path,
+                    move |g| g.undo_last_commit().map_err(|e| e.to_string()),
+                    |r| Message::Local(LocalMsg::OpDone { label: "Undo last commit".into(), result: r, reload: true }),
+                )
+            }
+            PendingAction::LeaveEditor { route } => {
+                self.editor.bypass_leave_guard = true;
+                let task = self.navigate(route);
+                self.editor.bypass_leave_guard = false;
+                task
+            }
+            PendingAction::CloseApp => {
+                if let Some(id) = self.window_id {
+                    self.editor.bypass_leave_guard = true;
+                    iced::window::close(id)
+                } else {
+                    Task::none()
+                }
+            }
             PendingAction::DeleteRepo { owner, repo } => {
                 let Some(gh) = self.api_client() else {
                     return Task::none();
@@ -1749,6 +1888,42 @@ impl App {
                     |r| Message::Cloudflare(CloudflareMsg::ActionDone(r)),
                 )
             }
+            PendingAction::DeleteDnsRecords { zone_id, record_ids } => {
+                let Some(client) = self.cloudflare.client.clone() else {
+                    self.toast_error("Connect a Cloudflare account first.");
+                    return Task::none();
+                };
+                let count = record_ids.len();
+                self.cloudflare.busy = true;
+                Task::perform(
+                    async move {
+                        client
+                            .batch_dns_records(&zone_id, &record_ids, &[], &[])
+                            .await
+                            .map(|_| format!("Deleted {count} DNS record{}.", if count == 1 { "" } else { "s" }))
+                            .map_err(cf_err_msg)
+                    },
+                    |r| Message::Cloudflare(CloudflareMsg::ActionDone(r)),
+                )
+            }
+            PendingAction::RollbackCloudflarePagesDeployment { account_id, project, deployment_id } => {
+                let Some(client) = self.cloudflare.client.clone() else {
+                    self.toast_error("Connect a Cloudflare account first.");
+                    return Task::none();
+                };
+                let short: String = deployment_id.chars().take(12).collect();
+                self.cloudflare.busy = true;
+                Task::perform(
+                    async move {
+                        client
+                            .rollback_pages_deployment(&account_id, &project, &deployment_id)
+                            .await
+                            .map(|_| format!("Rolled back {project} to deployment #{short}."))
+                            .map_err(cf_err_msg)
+                    },
+                    |r| Message::Cloudflare(CloudflareMsg::ActionDone(r)),
+                )
+            }
             PendingAction::DeleteCloudflareWorker { account_id, name } => {
                 let Some(client) = self.cloudflare.client.clone() else {
                     self.toast_error("Connect a Cloudflare account first.");
@@ -1880,6 +2055,16 @@ impl App {
             SettingsMsg::SetTerminalShell(shell) => {
                 self.settings.terminal_shell = shell.clone();
                 self.terminals.preferred_shell = shell;
+                self.save_settings();
+                Task::none()
+            }
+            SettingsMsg::SetGitIdentityName(v) => {
+                self.settings.git_identity_name = v;
+                self.save_settings();
+                Task::none()
+            }
+            SettingsMsg::SetGitIdentityEmail(v) => {
+                self.settings.git_identity_email = v;
                 self.save_settings();
                 Task::none()
             }
