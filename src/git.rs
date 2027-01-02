@@ -258,10 +258,19 @@ impl Git {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| GitError::new(format!("Could not run git: {e}")))?;
-        if let Some(mut pipe) = child.stdin.take() {
-            pipe.write_all(stdin).map_err(|e| GitError::new(format!("Could not send data to git: {e}")))?;
-        }
+        // Write stdin on its own thread while the child runs, so a command that writes more
+        // stdout than a pipe buffer holds (for example `git cat-file --batch-check`) cannot
+        // block waiting for input that the parent has not finished writing.
+        let pipe = child.stdin.take();
+        let data = stdin.to_vec();
+        let writer = std::thread::spawn(move || {
+            let mut pipe = pipe;
+            if let Some(p) = pipe.as_mut() {
+                let _ = p.write_all(&data);
+            }
+        });
         let out = child.wait_with_output().map_err(|e| GitError::new(format!("git failed: {e}")))?;
+        let _ = writer.join();
         if !out.status.success() {
             return Err(GitError::new(stderr(&out)));
         }
@@ -813,8 +822,9 @@ impl Git {
         Some(parts.map(|s| s.to_string()).collect())
     }
 
-    /// Commits reachable from `branch` that the remote does not have yet, oldest first.
-    fn unpushed_commits(&self, remote: &str, branch: &str) -> Option<Vec<String>> {
+    /// Commits reachable from `branch` that the remote does not have yet, oldest first,
+    /// together with the remote branch tip (None when the remote branch does not exist).
+    fn unpushed_commits(&self, remote: &str, branch: &str) -> Option<(Vec<String>, Option<String>)> {
         let out = self
             .run(&["ls-remote", "--heads", remote, &format!("refs/heads/{branch}")])
             .ok()?;
@@ -826,15 +836,20 @@ impl Git {
             let name = fields.next()?;
             (name == wanted && is_full_oid(sha)).then(|| sha.to_string())
         });
-        let out = match remote_tip {
-            Some(tip) => self.run(&["rev-list", "--reverse", "--topo-order", &format!("{tip}..{branch}")]).ok()?,
+        let (out, remote_tip) = match remote_tip {
+            Some(tip) => {
+                let out = self.run(&["rev-list", "--reverse", "--topo-order", &format!("{tip}..{branch}")]).ok()?;
+                (out, Some(tip))
+            }
             None => {
                 let not = format!("--remotes={remote}");
-                self.run(&["rev-list", "--reverse", "--topo-order", branch, "--not", &not]).ok()?
+                let out = self.run(&["rev-list", "--reverse", "--topo-order", branch, "--not", &not]).ok()?;
+                (out, None)
             }
         };
         let text = String::from_utf8_lossy(&out);
-        Some(text.split_whitespace().filter(|s| is_full_oid(s)).map(|s| s.to_string()).collect())
+        let commits = text.split_whitespace().filter(|s| is_full_oid(s)).map(|s| s.to_string()).collect();
+        Some((commits, remote_tip))
     }
 
     fn commit_changes(&self, parent: Option<&str>, commit: &str) -> Result<Vec<RawChange>, GitError> {
@@ -896,20 +911,28 @@ impl Git {
         set_upstream: bool,
         limits: &ChainPushLimits,
     ) -> Option<SyncOutcome> {
-        let commits = self.unpushed_commits(remote, local_branch)?;
+        let (commits, remote_tip) = self.unpushed_commits(remote, local_branch)?;
         if commits.is_empty() {
             return None;
         }
         let mut steps: Vec<ChainStep> = Vec::with_capacity(commits.len());
         let mut has_giant = false;
-        for sha in &commits {
+        let mut previous = remote_tip;
+        for (idx, sha) in commits.iter().enumerate() {
             let parents = self.commit_parents(sha)?;
             if parents.len() > 1 {
-                // Merge commits are sent with the normal push.
-                steps.push(ChainStep::Normal(sha.clone()));
-                continue;
+                // A merge in the unpushed range makes intermediate pushes non-linear; use a normal push.
+                return None;
             }
             let parent = parents.first().cloned();
+            // Chain push updates the real branch at each giant commit, so the unpushed
+            // commits must be one straight line on top of the remote branch tip.
+            match (&previous, &parent) {
+                (Some(expected), Some(actual)) if expected == actual => {}
+                (None, None) => {}
+                (None, Some(_)) if idx == 0 => {}
+                _ => return None,
+            }
             let changes = self.commit_changes(parent.as_deref(), sha).ok()?;
             let total_bytes: u64 = changes.iter().map(|c| c.size).sum();
             if is_chain_giant(changes.len(), total_bytes, limits) {
@@ -918,6 +941,7 @@ impl Git {
             } else {
                 steps.push(ChainStep::Normal(sha.clone()));
             }
+            previous = Some(sha.clone());
         }
         if !has_giant {
             return None;
@@ -3070,6 +3094,108 @@ mod tests {
             other => panic!("push failed: {other:?}"),
         }
         assert_eq!(git_output(&origin.0, &["rev-parse", "refs/heads/main"]), sha);
+    }
+
+    #[test]
+    fn chain_push_handles_more_than_a_thousand_new_files() {
+        let repo = temp_repo();
+        let origin = bare_origin(&repo);
+        write(&repo, "base.txt", "base\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("base", "", false).unwrap();
+        assert!(repo.git.push_branch("main", true, false).is_success());
+
+        for i in 0..1100 {
+            write(&repo, &format!("bulk/file-{i:04}.txt"), &format!("bulk content {i:04}\n"));
+        }
+        repo.git.stage_all().unwrap();
+        let giant = repo.git.commit("Giant 1100-file commit", "", false).unwrap();
+
+        // More than 1,000 unique blobs used to deadlock the size lookup; several bursts are forced too.
+        let limits = ChainPushLimits { min_files: 500, max_burst_bytes: 8192, trigger_bytes: CHAIN_PUSH_BURST_BYTES };
+        let outcome = repo.git.try_chain_push("origin", "main", "main", false, &limits).expect("chain push should run");
+        match &outcome {
+            SyncOutcome::Success { output } => {
+                assert!(output.contains("1100 file(s)"), "unexpected output: {output}");
+                assert!(!output.contains("sent in 1 burst"), "expected several bursts: {output}");
+            }
+            other => panic!("chain push failed: {other:?}"),
+        }
+        let remote = &origin.0;
+        assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), giant);
+        assert_eq!(git_output(remote, &["rev-list", "--count", "refs/heads/main"]), "2");
+        assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
+        assert_eq!(git_output(remote, &["cat-file", "-p", "refs/heads/main:bulk/file-1099.txt"]), "bulk content 1099");
+    }
+
+    #[test]
+    fn publish_and_push_chain_giant_commits_through_public_entry_points() {
+        let repo = temp_repo();
+        for i in 0..505 {
+            write(&repo, &format!("first/file-{i:03}.txt"), &format!("first {i:03}\n"));
+        }
+        repo.git.stage_all().unwrap();
+        let first = repo.git.commit("Giant first commit", "", false).unwrap();
+        let origin = bare_origin(&repo);
+
+        let published = repo.git.publish_branch("main").expect("publish branch should chain push");
+        assert!(published.contains("Chain push"), "unexpected publish output: {published}");
+        let remote = &origin.0;
+        assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), first);
+        assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
+        let main = repo.git.branches().unwrap().into_iter().find(|b| b.name == "main").unwrap();
+        assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+
+        for i in 0..505 {
+            write(&repo, &format!("second/file-{i:03}.txt"), &format!("second {i:03}\n"));
+        }
+        repo.git.stage_all().unwrap();
+        let second = repo.git.commit("Giant second commit", "", false).unwrap();
+        let pushed = repo.git.push(false, false, false).expect("push should run");
+        match &pushed {
+            SyncOutcome::Success { output } => assert!(output.contains("Chain push"), "unexpected push output: {output}"),
+            other => panic!("push failed: {other:?}"),
+        }
+        assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), second);
+        assert_eq!(git_output(remote, &["rev-list", "--count", "refs/heads/main"]), "2");
+        assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
+    }
+
+    #[test]
+    fn chain_push_falls_back_to_a_normal_push_on_merged_history() {
+        let repo = temp_repo();
+        let origin = bare_origin(&repo);
+        write(&repo, "base.txt", "base\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("base", "", false).unwrap();
+        assert!(repo.git.push_branch("main", true, false).is_success());
+
+        repo.git.create_branch("side", None, true).unwrap();
+        for i in 0..6 {
+            write(&repo, &format!("side-{i}.txt"), &format!("side {i}\n"));
+        }
+        repo.git.stage_all().unwrap();
+        repo.git.commit("side giant", "", false).unwrap();
+
+        repo.git.switch_branch("main").unwrap();
+        write(&repo, "main.txt", "main\n");
+        repo.git.stage_all().unwrap();
+        repo.git.commit("main normal", "", false).unwrap();
+        let merged = repo.git.merge("side");
+        assert!(merged.is_success(), "merge failed: {merged:?}");
+
+        let limits = ChainPushLimits { min_files: 5, max_burst_bytes: 20, trigger_bytes: 10_000 };
+        assert!(
+            repo.git.try_chain_push("origin", "main", "main", false, &limits).is_none(),
+            "merged history must skip chain push"
+        );
+        let pushed = repo.git.push_branch("main", false, false);
+        assert!(pushed.is_success(), "normal push failed: {pushed:?}");
+        let remote = &origin.0;
+        let local_tip = git_output(&repo.dir, &["rev-parse", "refs/heads/main"]);
+        assert_eq!(git_output(remote, &["rev-parse", "refs/heads/main"]), local_tip);
+        assert_eq!(git_output(remote, &["rev-list", "--count", "refs/heads/main"]), "4");
+        assert_eq!(git_output(remote, &["for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/main");
     }
 
     #[test]
