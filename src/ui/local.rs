@@ -12,6 +12,7 @@ use crate::ui::style::{self, BadgeKind, ButtonKind};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, Column, Row};
 use iced::{Alignment, Color, Font, Length};
+use std::collections::HashMap;
 
 const SEMI: Font = Font { weight: iced::font::Weight::Semibold, ..Font::DEFAULT };
 
@@ -126,54 +127,85 @@ impl std::fmt::Display for RepoPick {
     }
 }
 
+fn picker_parent(path: &str) -> String {
+    std::path::Path::new(path)
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Case- and separator-insensitive key for comparing saved paths on Windows.
+fn picker_path_key(path: &str) -> String {
+    path.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// Build the repository picker options. Unique names stay short; duplicate names add the
+/// parent folder, and names that still collide (same name and parent folder) fall back to
+/// the full path so every option stays distinguishable.
+fn picker_options(repos: &[(String, String)], current: Option<(String, String)>) -> Vec<RepoPick> {
+    // Drop duplicate entries for the same path (ignoring case, trailing separators and
+    // slash direction) so repeated saved rows do not force long full-path labels.
+    let mut items: Vec<(String, String)> = Vec::new();
+    for (name, path) in repos {
+        let key = picker_path_key(path);
+        if !items.iter().any(|(_, p)| picker_path_key(p) == key) {
+            items.push((name.clone(), path.clone()));
+        }
+    }
+    if let Some((name, path)) = current {
+        let key = picker_path_key(&path);
+        if !path.is_empty() && !items.iter().any(|(_, p)| picker_path_key(p) == key) {
+            items.insert(0, (name, path));
+        }
+    }
+    let mut name_counts: HashMap<String, usize> = HashMap::new();
+    for (name, _) in &items {
+        *name_counts.entry(name.clone()).or_insert(0) += 1;
+    }
+    let mut parent_counts: HashMap<(String, String), usize> = HashMap::new();
+    for (name, path) in &items {
+        if name_counts.get(name).copied().unwrap_or(0) > 1 {
+            *parent_counts
+                .entry((name.clone(), picker_parent(path).to_lowercase()))
+                .or_insert(0) += 1;
+        }
+    }
+    items
+        .into_iter()
+        .map(|(name, path)| {
+            let label = if name_counts.get(&name).copied().unwrap_or(0) <= 1 {
+                name
+            } else {
+                let parent = picker_parent(&path);
+                if parent.is_empty()
+                    || parent_counts
+                        .get(&(name.clone(), parent.to_lowercase()))
+                        .copied()
+                        .unwrap_or(0)
+                        > 1
+                {
+                    path.clone()
+                } else {
+                    format!("{name}  ({parent})")
+                }
+            };
+            RepoPick { path, label }
+        })
+        .collect()
+}
+
 fn repo_picker<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
-    let cur_path = app
+    let repos: Vec<(String, String)> = app.local.repo_list.iter().map(|r| (r.name.clone(), r.path.clone())).collect();
+    let current = app
         .local
         .current
         .as_ref()
-        .map(|r| r.path.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    // Show short repository names in the picker. Duplicate names get their parent folder
-    // added so they stay distinguishable without repeating full paths in the header.
-    let parent_name = |path: &str| {
-        std::path::Path::new(path)
-            .parent()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    let duplicate_names: Vec<&str> = app
-        .local
-        .repo_list
-        .iter()
-        .filter(|r| app.local.repo_list.iter().filter(|o| o.name == r.name).count() > 1)
-        .map(|r| r.name.as_str())
-        .collect();
-    let label_for = |name: &str, path: &str| {
-        if duplicate_names.contains(&name) {
-            let parent = parent_name(path);
-            if parent.is_empty() {
-                name.to_string()
-            } else {
-                format!("{name}  ({parent})")
-            }
-        } else {
-            name.to_string()
-        }
-    };
-    let mut options: Vec<RepoPick> = app
-        .local
-        .repo_list
-        .iter()
-        .map(|r| RepoPick { path: r.path.clone(), label: label_for(&r.name, &r.path) })
-        .collect();
-    if !cur_path.is_empty() && !options.iter().any(|o| o.path == cur_path) {
-        if let Some(cur) = &app.local.current {
-            options.insert(0, RepoPick { path: cur_path.clone(), label: label_for(&cur.name, &cur_path) });
-        }
-    }
-    let selected = options.iter().find(|o| o.path == cur_path).cloned();
+        .map(|r| (r.name.clone(), r.path.to_string_lossy().into_owned()));
+    let cur_key = current.as_ref().map(|(_, path)| picker_path_key(path)).unwrap_or_default();
+    let options = picker_options(&repos, current);
+    let selected = options.iter().find(|o| picker_path_key(&o.path) == cur_key).cloned();
     pick(c, options, selected, "Switch repository", |p: RepoPick| Message::Local(LocalMsg::OpenRepo(p.path)))
 }
 
@@ -277,23 +309,33 @@ fn local_repo_view<'a>(app: &'a App) -> El<'a> {
     }
     title = title.push(hfill()).push(repo_picker(app));
 
-    // One quiet metadata line replaces the old stack of status badges.
+    // One quiet metadata line replaces the old stack of status badges. The path fills the
+    // remaining space and clips first so long paths never push the state text off screen.
     let mut path_row = Row::new()
         .spacing(8)
         .align_y(Alignment::Center)
-        .push(text(cur.path.display().to_string()).size(11.5).color(c.text_muted).font(MONO));
+        .push(
+            container(text(cur.path.display().to_string()).size(11.5).color(c.text_muted).font(MONO))
+                .width(Length::Fill)
+                .clip(true),
+        );
     if let Some(s) = st {
+        if s.detached && !s.branch.is_empty() {
+            path_row = path_row.push(small(c, format!("at {}", short(&s.branch))));
+        } else if !s.detached && s.branch.is_empty() {
+            path_row = path_row.push(small(c, "no branch"));
+        }
         if let Some(up) = &s.upstream {
-            path_row = path_row.push(small(c, format!("· tracking {up}")));
+            path_row = path_row.push(small(c, format!("tracking {up}")));
         }
         if s.ahead > 0 {
-            path_row = path_row.push(small(c, format!("· {} ahead", s.ahead)));
+            path_row = path_row.push(small(c, format!("{} ahead", s.ahead)));
         }
         if s.behind > 0 {
-            path_row = path_row.push(small(c, format!("· {} behind", s.behind)));
+            path_row = path_row.push(small(c, format!("{} behind", s.behind)));
         }
         if s.initial {
-            path_row = path_row.push(small(c, "· no commits yet"));
+            path_row = path_row.push(small(c, "no commits yet"));
         }
     }
 
@@ -626,7 +668,6 @@ fn commit_box<'a>(app: &'a App, status: &RepoStatus) -> El<'a> {
 
 fn changes_tab<'a>(app: &'a App) -> El<'a> {
     let c = &app.colors;
-    let cc = *c;
     let mut col = Column::new().spacing(12).width(Length::Fill);
 
     let Load::Ready(status) = &app.local.status else {
@@ -705,7 +746,6 @@ fn changes_tab<'a>(app: &'a App) -> El<'a> {
         col = col.push(commit_box(app, status));
     }
 
-    let _ = cc;
     col.into()
 }
 
@@ -1043,4 +1083,68 @@ fn identity_tab<'a>(app: &'a App) -> El<'a> {
     col = col.push(section(c, "Global Git identity", None, global_body.into()));
 
     col.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picker_options;
+
+    fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items.iter().map(|(name, path)| (name.to_string(), path.to_string())).collect()
+    }
+
+    #[test]
+    fn picker_uses_short_names_when_unique() {
+        let repos = pairs(&[("patchwork", "C:/dev/patchwork"), ("notes", "C:/dev/notes")]);
+        let options = picker_options(&repos, None);
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, vec!["patchwork", "notes"]);
+    }
+
+    #[test]
+    fn picker_disambiguates_duplicate_names_and_parent_collisions() {
+        let repos = pairs(&[
+            ("app", "C:/one/dev/app"),
+            ("app", "D:/two/dev/app"),
+            ("app", "E:/other/app"),
+            ("lib", "C:/dev/lib"),
+        ]);
+        let options = picker_options(&repos, None);
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["C:/one/dev/app", "D:/two/dev/app", "app  (other)", "lib"]
+        );
+    }
+
+    #[test]
+    fn picker_includes_current_repo_and_resolves_label_collisions() {
+        let repos = pairs(&[("app", "C:/dev/app")]);
+        let current = Some(("app".to_string(), "D:/dev/app".to_string()));
+        let options = picker_options(&repos, current);
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].path, "D:/dev/app");
+        assert_eq!(options[0].label, "D:/dev/app");
+        assert_eq!(options[1].label, "C:/dev/app");
+
+        // The current repository is not repeated when it is already in the recent list.
+        let repos = pairs(&[("patchwork", "C:/dev/patchwork")]);
+        let current = Some(("patchwork".to_string(), "C:/dev/patchwork".to_string()));
+        let options = picker_options(&repos, current);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].label, "patchwork");
+    }
+
+    #[test]
+    fn picker_drops_identical_duplicate_entries() {
+        let repos = pairs(&[
+            ("patchwork", "C:/dev/patchwork"),
+            ("patchwork", "C:/dev/patchwork"),
+            ("patchwork", "C:/dev/patchwork/"),
+            ("patchwork", "c:/dev/patchwork"),
+        ]);
+        let options = picker_options(&repos, None);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].label, "patchwork");
+    }
 }
